@@ -151,7 +151,7 @@ body {
   background: rgba(255, 255, 255, 0.3);
 }
 
-body.is-manager-mode > *:not(#gm-root):not(#gm-toast):not(.gm-modal-backdrop):not(#ks-backdrop):not(#ks-toast) {
+body.is-manager-mode > *:not(#gm-root):not(#arc-overlay):not(#gm-toast):not(.gm-modal-backdrop):not(#ks-backdrop):not(#ks-toast) {
   display: none !important;
 }
 

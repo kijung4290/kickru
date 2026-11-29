@@ -12,6 +12,14 @@
   const GOAL_HALF = 3.66;       // 골대 폭 절반
   const GOAL_H = 2.44;          // 골대 높이
   const MATCH_SECONDS = 150;    // 90분 = 실시간 150초
+  const GRAVITY = 9.81;
+  const BALL_ROLL_DECEL = 4.5;
+  const MATCH_KEYS = new Set(["arrowleft", "arrowright", "arrowup", "arrowdown", "s", "d", "a", "w", "e", "q", "c", "z", "p", "escape"]);
+  const CONTROLS = `
+    <b>방향키</b> 이동 · <b>E</b> 질주 · <b>C</b> 볼 보호/견제<br>
+    <b>공격</b> S 짧은 패스/요청 · W 스루 패스 · A 로빙/크로스 · D 슛 · Z+D 감아차기<br>
+    <b>수비</b> S 선수 변경 · D 스탠딩 태클 · A 슬라이딩 · Q 협력 수비
+  `;
   const TAU = Math.PI * 2;
 
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -59,6 +67,7 @@
   let game = null;
   let dom = null;
   let ctx = null;
+  let stadium = null;
   let rafId = null;
   let lastTs = 0;
   const keys = Object.create(null);
@@ -69,7 +78,8 @@
 
   /* ─────────────────────────── 게임 데이터 구성 ─────────────────────────── */
   function slotForPos(pos) {
-    if (pos === "GK") return 0;
+    const exact = SLOTS.findIndex(slot => slot.pos === pos);
+    if (exact >= 0) return exact;
     if (["CB", "LB", "RB"].includes(pos)) return 2;
     if (["CDM", "CM", "CAM"].includes(pos)) return 6;
     return 9;
@@ -86,6 +96,7 @@
         ovr: clamp(Math.round(Number(s?.ovr) || (strength || 72) + rand(-4, 4)), 40, 99),
         stamina: clamp(Math.round(Number(s?.stamina) || 100), 25, 100),
         playerId: s?.playerId || null,
+        shape: s?.shape,
       });
     }
     return out;
@@ -97,20 +108,26 @@
       id: `${team}-${idx}`,
       team,
       slotIdx: idx,
-      role: slot.role,
+      role: info.shape?.role || slot.role,
       pos: info.pos || slot.pos,
       name: info.name,
       num: idx + 1,
       ovr: info.ovr,
       stamina: info.stamina,
-      baseX: slot.x,
-      baseY: slot.y,
+      baseX: info.shape?.x ?? slot.x,
+      baseY: info.shape?.y ?? slot.y,
       x: 0,
       y: 0,
       vx: 0,
       vy: 0,
       facing: team === "home" ? 1 : -1,
+      heading: team === "home" ? 0 : Math.PI,
+      stride: Math.random() * TAU,
       anim: Math.random() * TAU,
+      lean: 0,
+      acceleration: 0,
+      kick: 0,
+      tackle: 0,
       moving: 0,
       skin: isFocus ? "#eec49c" : SKIN_TONES[(idx * 3 + (team === "home" ? 1 : 4)) % SKIN_TONES.length],
       hair: HAIR_COLORS[(idx * 5 + (team === "home" ? 2 : 3)) % HAIR_COLORS.length],
@@ -135,10 +152,10 @@
     const mySide = cfg.mySide === "away" ? "away" : "home";
     const startMy = clamp(Number(cfg.startScore?.my) || 0, 0, 40);
     const startOpp = clamp(Number(cfg.startScore?.opp) || 0, 0, 40);
-    const startMinute = clamp(Number(cfg.startMinute) || 0, 0, 88);
+    const startMinute = clamp(Number(cfg.startMinute) || 0, 0, 89.99);
 
     const myColors = Object.assign({}, KIT_PALETTE[(cfg.colorSeed || 0) % KIT_PALETTE.length], cfg.myColors || {});
-    const oppColors = Object.assign({}, KIT_PALETTE[(cfg.colorSeed || 0) + 1 % KIT_PALETTE.length], cfg.oppColors || {});
+    const oppColors = Object.assign({}, KIT_PALETTE[((cfg.colorSeed || 0) + 1) % KIT_PALETTE.length], cfg.oppColors || {});
 
     const myInfo = normalizeLineup(cfg.myPlayers, cfg.myStrength || 72);
     const oppInfo = normalizeLineup(cfg.oppPlayers, cfg.oppStrength || 72);
@@ -183,6 +200,8 @@
       focus: focusIdx >= 0 ? players[focusIdx] : null,
       controlled: null,
       manualSwitch: false,
+      tactic: 0,
+      cameraView: cfg.mode === "player" ? "close" : "wide",
       ball: {
         x: 0, y: 0, z: 0.11,
         vx: 0, vy: 0, vz: 0,
@@ -190,6 +209,7 @@
         lastTouch: null,
         noPickup: 0,
         passFrom: null,
+        passTarget: null,
         spin: 0,
         rot: 0,
         trail: [],
@@ -204,6 +224,7 @@
       paused: false,
       speed: 1,
       chaser: { home: null, away: null },
+      support: null,
       possession: { home: 0, away: 0 },
       stats: {
         shotsMy: 0, shotsOpp: 0, onTargetMy: 0, onTargetOpp: 0,
@@ -228,16 +249,16 @@
     return g;
   }
 
-  function anchorOf(p, ball) {
+  function anchorOf(p, ball, tactic = 0) {
     const dir = p.team === "home" ? 1 : -1;
     const push = clamp(ball.x * dir, -46, 46);
     let ax;
     if (p.role === "GK") {
       ax = -46.6;
     } else {
-      ax = clamp(p.baseX + push * 0.5, -47, 33);
+      ax = clamp(p.baseX + push * 0.5 + tactic * 7, -47, 33);
     }
-    const ay = clamp(p.baseY + ball.y * 0.22, -30.5, 30.5);
+    const ay = clamp(p.baseY * (1 + tactic * 0.16) + ball.y * 0.22, -30.5, 30.5);
     return { x: ax * dir, y: ay };
   }
 
@@ -251,14 +272,22 @@
     ball.lastTouch = null;
     ball.noPickup = 0;
     ball.trail = [];
+    ball.passFrom = ball.passTarget = null;
+    ball.spin = 0;
+    g.charging = false;
+    g.manualSwitch = false;
     for (const p of g.players) {
       const a = anchorOf(p, ball);
       p.x = a.x;
       p.y = a.y;
       p.vx = p.vy = 0;
-      p.anim = Math.random() * TAU;
+      p.heading = p.team === "home" ? 0 : Math.PI;
+      p.facing = p.team === "home" ? 1 : -1;
+      p.moving = p.lean = p.acceleration = p.kick = p.tackle = p.slide = p.dive = p.stun = 0;
+      p.idle = 0;
     }
     const starter =
+      (g.focus?.team === teamWithBall && g.focus.role === "ATT" ? g.focus : null) ||
       g.players.find((p) => p.team === teamWithBall && p.role === "ATT") ||
       g.players.find((p) => p.team === teamWithBall && p.role === "MID") ||
       g.players.find((p) => p.team === teamWithBall);
@@ -281,6 +310,7 @@
     overlay.innerHTML = `
       <div class="arc-stage">
         <canvas id="arc-canvas"></canvas>
+        <canvas id="arc-stadium" aria-label="3D 축구 경기장"></canvas>
 
         <div class="arc-scoreboard">
           <div class="arc-sb-team">
@@ -300,6 +330,8 @@
         <div class="arc-topbar">
           <span class="arc-comp" id="arc-comp"></span>
           <div class="arc-top-actions">
+            <button type="button" class="arc-mini" id="arc-camera"></button>
+            ${game.mode === "manager" ? '<button type="button" class="arc-mini" id="arc-tactic" title="수비 · 균형 · 공격 전술 전환">전술 · 균형</button>' : ""}
             <button type="button" class="arc-mini" id="arc-speed">1x</button>
             <button type="button" class="arc-mini" id="arc-pause">⏸</button>
             <button type="button" class="arc-mini arc-exit" id="arc-exit">✕</button>
@@ -326,13 +358,13 @@
         </div>
 
         <div class="arc-hint" id="arc-hint">
-          <b>이동</b> WASD / 방향키 · <b>질주</b> Shift · <b>패스</b> Space · <b>슛(길게 누르면 강슛)</b> J/X · <b>태클</b> K/C · <b>선수 전환</b> Q · <b>일시정지</b> P
+          ${CONTROLS} <b>Esc</b> 일시정지
         </div>
 
         <div class="arc-touch" id="arc-touch">
           <div class="arc-pad" id="arc-pad"><span class="arc-stick" id="arc-stick"></span></div>
           <div class="arc-touch-actions">
-            <button type="button" class="arc-tbtn is-pass" data-arc-act="pass">패스</button>
+            <button type="button" class="arc-tbtn is-pass" data-arc-act="pass">${game.mode === "player" ? "패스/요청" : "패스"}</button>
             <button type="button" class="arc-tbtn is-shoot" data-arc-act="shoot">슛</button>
             <button type="button" class="arc-tbtn is-tackle" data-arc-act="tackle">태클</button>
             <button type="button" class="arc-tbtn is-switch" data-arc-act="switch">전환</button>
@@ -383,11 +415,42 @@
     }
 
     ctx = dom.canvas.getContext("2d");
+    const surface = overlay.querySelector("#arc-stadium");
+    const cameraButton = overlay.querySelector("#arc-camera");
+    const useCanvas = () => {
+      stadium?.dispose();
+      stadium = null;
+      surface.hidden = true;
+      cameraButton.hidden = true;
+      dom.canvas.hidden = false;
+    };
+    try {
+      stadium = window.KickruStadium.create(surface, game);
+      dom.canvas.hidden = true;
+      surface.addEventListener("webglcontextlost", () => {
+        if (dom?.overlay === overlay && stadium) useCanvas();
+      }, { once: true });
+      const cameraLabel = () => game.cameraView === "close" ? "시점 · 근접" : "시점 · 중계";
+      cameraButton.textContent = cameraLabel();
+      cameraButton.onclick = () => {
+        game.cameraView = game.cameraView === "close" ? "wide" : "close";
+        cameraButton.textContent = cameraLabel();
+      };
+    } catch (error) {
+      console.warn("[kickru] 3D 경기장 초기화 실패", error);
+      useCanvas();
+    }
+    const tacticButton = overlay.querySelector("#arc-tactic");
+    if (tacticButton) tacticButton.onclick = () => {
+      if (game.state !== "play" || game.paused) return;
+      game.tactic = game.tactic === 1 ? -1 : game.tactic + 1;
+      tacticButton.textContent = "전술 · " + ["수비", "균형", "공격"][game.tactic + 1];
+    };
     resizeCanvas();
     window.addEventListener("resize", resizeCanvas);
     dom.overlay.addEventListener("contextmenu", (e) => e.preventDefault());
     bindDOMEvents();
-    setTimeout(() => dom.hint && dom.hint.classList.add("is-faded"), 9000);
+    setTimeout(() => overlay.querySelector("#arc-hint")?.classList.add("is-faded"), 9000);
   }
 
   function resizeCanvas() {
@@ -396,6 +459,7 @@
     const w = Math.max(320, Math.round(rect.width || 960));
     const h = Math.max(240, Math.round(rect.height || 600));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
+    stadium?.resize(w,h);
     game.W = w;
     game.H = h;
     dom.canvas.width = Math.round(w * dpr);
@@ -435,7 +499,7 @@
         const dx = clamp((ev.clientX - cx) / (r.width / 2), -1, 1);
         const dy = clamp((ev.clientY - cy) / (r.height / 2), -1, 1);
         touchInput.x = Math.abs(dx) < 0.16 ? 0 : dx;
-        touchInput.y = -Math.abs(dy) < 0.16 ? 0 : -dy;
+        touchInput.y = Math.abs(dy) < 0.16 ? 0 : -dy;
         stick.style.transform = `translate(${dx * r.width * 0.22}px, ${dy * r.height * 0.22}px)`;
       };
       const end = () => {
@@ -459,9 +523,10 @@
       const act = btn.dataset.arcAct;
       btn.addEventListener("pointerdown", (ev) => {
         ev.preventDefault();
+        btn.setPointerCapture?.(ev.pointerId);
         if (act === "shoot") startCharge();
-        else if (act === "pass") doPass(game.controlled, false);
-        else if (act === "tackle") doTackle(game.controlled);
+        else if (act === "pass") userPass();
+        else if (act === "tackle") doTackle(game.controlled, true);
         else if (act === "switch") switchControlled();
       });
       if (act === "shoot") {
@@ -469,36 +534,52 @@
           ev.preventDefault();
           releaseShot();
         });
-        btn.addEventListener("pointercancel", releaseShot);
+        btn.addEventListener("pointercancel", () => { game.charging = false; });
       }
     });
   }
 
   function onKeyDown(e) {
-    if (!game) return;
-    const k = e.key.toLowerCase();
-    if (["arrowup", "arrowdown", "arrowleft", "arrowright", " ", "spacebar"].includes(k)) e.preventDefault();
-    keys[k] = true;
+    if (!game || e.altKey || e.ctrlKey || e.metaKey) return;
+    const key = e.key.toLowerCase();
+    if (!MATCH_KEYS.has(key) || (game.state === "finished" && key !== "escape")) return;
+    if (game.paused && key !== "escape" && key !== "p") return;
+    e.preventDefault();
+    keys[key] = true;
     if (e.repeat) return;
 
-    if (k === " ") doPass(game.controlled, false);
-    else if (k === "j" || k === "z") startCharge();
-    else if (k === "k" || k === "x") doTackle(game.controlled);
-    else if (k === "q") switchControlled();
-    else if (k === "p" || k === "escape") {
-      e.preventDefault();
+    if (key === "escape" || key === "p") {
       togglePause();
+      return;
+    }
+    if (game.state !== "play") return;
+    const owner = game.ball.owner;
+    const player = game.controlled;
+    if (key === "s") {
+      if (owner?.team === player.team) userPass();
+      else switchControlled();
+    } else if (key === "w") {
+      userPass("through");
+    } else if (key === "a") {
+      if (owner === player) userPass("lob");
+      else if (owner?.team !== player.team) doTackle(player, true);
+    } else if (key === "d") {
+      if (owner === player || (!owner && canShoot(player))) startCharge();
+      else if (owner?.team !== player.team) doTackle(player, false);
     }
   }
 
   function onKeyUp(e) {
-    const k = e.key.toLowerCase();
-    keys[k] = false;
-    if (k === "j" || k === "z") releaseShot();
+    const key = e.key.toLowerCase();
+    keys[key] = false;
+    if (key === "d") releaseShot(keys.z);
   }
 
   function onBlur() {
     if (!game || game.state === "finished") return;
+    for (const k of Object.keys(keys)) delete keys[k];
+    touchInput.x = touchInput.y = 0;
+    game.charging = false;
     if (!game.paused) togglePause();
   }
 
@@ -517,10 +598,10 @@
   function readMoveInput() {
     let x = 0;
     let y = 0;
-    if (keys["a"] || keys["arrowleft"]) x -= 1;
-    if (keys["d"] || keys["arrowright"]) x += 1;
-    if (keys["w"] || keys["arrowup"]) y += 1;
-    if (keys["s"] || keys["arrowdown"]) y -= 1;
+    if (keys.arrowleft) x -= 1;
+    if (keys.arrowright) x += 1;
+    if (keys.arrowup) y += 1;
+    if (keys.arrowdown) y -= 1;
     x += touchInput.x;
     y += touchInput.y;
     const m = Math.hypot(x, y);
@@ -532,19 +613,15 @@
   }
 
   function isSprinting() {
-    return !!(keys["shift"] || keys["l"]);
+    return !!(keys.e || Math.hypot(touchInput.x, touchInput.y) > 0.9);
   }
 
   /* ─────────────────────────── 선수 액션 ─────────────────────────── */
-  function ballOwnerIsMyTeam() {
-    return game.ball.owner && game.ball.owner.team === "home";
-  }
-
-  function nearestToBall(team, excludeGK) {
+  function nearestToBall(team, excludeGK, excludePlayer = null) {
     let best = null;
     let bestD = Infinity;
     for (const p of game.players) {
-      if (p.team !== team) continue;
+      if (p.team !== team || p === excludePlayer) continue;
       if (excludeGK && p.role === "GK") continue;
       const d = dist(p.x, p.y, game.ball.x, game.ball.y);
       if (d < bestD) {
@@ -556,16 +633,17 @@
   }
 
   function switchControlled() {
-    if (!game || game.state === "finished") return;
+    if (!game || game.paused || game.state !== "play") return;
     const team = game.controlled ? game.controlled.team : "home";
-    const target = nearestToBall(team, true);
+    const target = game.mode === "player" && game.controlled !== game.focus ? game.focus : nearestToBall(team, true, game.controlled);
     if (!target) return;
     game.controlled = target;
-    if (game.mode === "player") game.manualSwitch = true;
+    game.charging = false;
+    if (game.mode === "player") game.manualSwitch = target !== game.focus;
     updateHUD(true);
   }
 
-  function pickPassTarget(p) {
+  function pickPassTarget(p, type = "short", aim = { x: 0, y: 0 }) {
     let best = null;
     let bestScore = -Infinity;
     const forward = p.team === "home" ? 1 : -1;
@@ -574,10 +652,11 @@
       const dx = mate.x - p.x;
       const dy = mate.y - p.y;
       const d = Math.hypot(dx, dy);
-      if (d < 3.5 || d > 46) continue;
-      let score = (dx / d) * forward * 4;
-      score += 1 - Math.abs(dy) / 42;
-      score -= Math.abs(d - 20) * 0.03;
+      if (d < 2 || d > (type === "lob" ? 58 : 46)) continue;
+      const forwardWeight = type === "through" ? 5 : 2;
+      let score = (dx / d) * forward * forwardWeight;
+      score += (dx * aim.x + dy * aim.y) / d * 9;
+      score -= Math.abs(d - (type === "short" ? 11 : 27)) * 0.09;
       if (mate.role === "ATT") score += 0.7;
       if (mate.role === "DEF") score -= 0.8;
       if (mate.isFocus) score += 3.2;
@@ -589,7 +668,7 @@
         const px = p.x + dx * t;
         const py = p.y + dy * t;
         const lane = dist(px, py, opp.x, opp.y);
-        if (lane < 2.4) score -= 1.6;
+        if (lane < 2.4 && type !== "lob") score -= 1.6;
       }
       if (score > bestScore) {
         bestScore = score;
@@ -599,94 +678,101 @@
     return best;
   }
 
-  function doPass(p, isAI) {
+  function userPass(type = "short") {
     if (!game || game.state !== "play" || game.paused) return;
-    const b = game.ball;
-    if (!p || b.owner !== p) return;
-    const mate = pickPassTarget(p);
-    if (!mate) {
-      const dir = p.team === "home" ? 1 : -1;
-      b.owner = null;
-      b.lastTouch = p;
-      b.noPickup = 0.3;
-      b.passFrom = p;
-      b.vx = dir * 18;
-      b.vy = rand(-3, 3);
-      b.vz = 2.2;
-      b.z = 0.2;
-      if (p.team === "home") game.stats.passesMy++;
-      else game.stats.passesOpp++;
-      return;
+    const player = game.controlled;
+    const owner = game.ball.owner;
+    if (owner === player) {
+      doPass(owner, type, null, readMoveInput());
+    } else if (game.mode === "player" && owner?.team === player.team &&
+      dist(owner.x, owner.y, player.x, player.y) <= 46) {
+      doPass(owner, type, player);
     }
-    const lead = 0.34;
-    const tx = mate.x + mate.vx * lead;
-    const ty = mate.y + mate.vy * lead;
-    const dx = tx - b.x;
-    const dy = ty - b.y;
-    const d = Math.hypot(dx, dy) || 1;
-    const speed = clamp(d * 1.45, 12, 29);
+  }
+
+  function kickBall(p, dx, dy, speed, lift, spin = 0) {
+    const b = game.ball;
+    const length = Math.hypot(dx, dy) || 1;
+    p.heading = Math.atan2(dy, dx);
+    p.kick = 0.32;
     b.owner = null;
     b.lastTouch = p;
-    b.noPickup = 0.26;
+    b.passFrom = b.passTarget = null;
+    b.noPickup = 0.13;
+    b.x = p.x + dx / length * 0.46;
+    b.y = p.y + dy / length * 0.46;
+    b.z = 0.11;
+    b.vx = dx / length * speed;
+    b.vy = dy / length * speed;
+    b.vz = lift;
+    b.spin = spin;
+  }
+
+  function doPass(p, type = "short", requestedTarget = null, aim) {
+    const b = game.ball;
+    if (b.owner !== p) return;
+    const mate = requestedTarget || pickPassTarget(p, type, aim);
+    const forward = p.team === "home" ? 1 : -1;
+    const lead = type === "through" ? 0.75 : 0.24;
+    const run = type === "through" ? forward * 5.5 : 0;
+    const tx = clamp(mate ? mate.x + mate.vx * lead + run : p.x + (aim?.x || forward) * 18, -51, 51);
+    const ty = clamp(mate ? mate.y + mate.vy * lead : p.y + (aim?.y || 0) * 18, -33, 33);
+    const dx = tx - p.x, dy = ty - p.y;
+    const length = Math.hypot(dx, dy);
+    if (length < 0.1) return;
+    const loft = type === "lob";
+    const speed = loft ? clamp(length * 0.52, 11, 24) : Math.sqrt(25 + 2 * BALL_ROLL_DECEL * length);
+    const lift = loft ? clamp(GRAVITY * length / (2 * speed), 3, 11) : 0;
+    kickBall(p, dx, dy, speed, lift);
     b.passFrom = p;
-    b.vx = (dx / d) * speed;
-    b.vy = (dy / d) * speed;
-    b.vz = 1.0 + d * 0.05;
-    b.z = 0.18;
+    b.passTarget = mate && { player: mate, x: tx, y: ty };
     p.passes++;
     if (p.team === "home") game.stats.passesMy++;
     else game.stats.passesOpp++;
-    if (!isAI) game.lastUserPass = { from: p, to: mate };
+  }
+
+  function canShoot(p) {
+    const b = game.ball;
+    return b.owner === p || (!b.owner && b.z < 0.85 && dist(p.x, p.y, b.x, b.y) < 1.3);
   }
 
   function startCharge() {
-    if (!game || game.state !== "play" || game.paused) return;
+    if (game.state !== "play" || game.paused || !canShoot(game.controlled)) return;
     game.charging = true;
     game.chargeStart = game.time;
     game.charge = 0.2;
   }
 
-  function releaseShot() {
-    if (!game || !game.charging) return;
+  function releaseShot(curved = false) {
+    if (!game?.charging) return;
     game.charging = false;
     const power = clamp(game.charge, 0.22, 1);
     game.charge = 0;
     const p = game.controlled;
-    if (!p) return;
-    const b = game.ball;
-    if (b.owner !== p && dist(p.x, p.y, b.x, b.y) > 2.6) return;
-    shootBall(p, power);
+    if (game.state === "play" && !game.paused && canShoot(p)) shootBall(p, power, curved);
   }
 
-  function shootBall(p, power) {
-    const b = game.ball;
+  function shootBall(p, power, curved = false) {
     const goalX = p.team === "home" ? HALF_L : -HALF_L;
-    const aimY = clamp(p.y * 0.1 + rand(-1.7, 1.7) * (1.05 - power * 0.3), -3.25, 3.25);
+    const aim = p === game.controlled ? readMoveInput().y : 0;
+    const aimY = clamp(aim * 2.6 + p.y * 0.1 + rand(-1.7, 1.7) * (1.05 - power * 0.3), -3.25, 3.25);
     const dx = goalX - p.x;
     const dy = aimY - p.y;
-    const d = Math.hypot(dx, dy) || 1;
-    const spd = 23 + power * 18 + p.ovr * 0.06;
-    b.owner = null;
-    b.lastTouch = p;
-    b.noPickup = 0.3;
-    b.passFrom = null;
-    b.x = p.x + (dx / d) * 0.65;
-    b.y = p.y + (dy / d) * 0.65;
-    b.z = 0.2;
-    b.vx = (dx / d) * spd;
-    b.vy = (dy / d) * spd;
-    b.vz = 1.3 + power * 3.4;
+    const spd = 21 + power * 15 + p.ovr * 0.06;
+    const spin = curved ? Math.sign(dx) * Math.sign(aimY - p.y || 1) * 6 : 0;
+    kickBall(p, dx, dy - spin * 0.55, spd * (curved ? 0.9 : 1), 1.1 + power * 2.2, spin);
     p.shots++;
     if (p.team === "home") game.stats.shotsMy++;
     else game.stats.shotsOpp++;
     game.events.push({ minute: Math.round(game.clock), text: `${p.name}의 ${power > 0.7 ? "강력한 " : ""}슈팅!` });
   }
 
-  function doTackle(p) {
-    if (!game || game.state !== "play" || game.paused || !p) return;
-    p.slide = 0.32;
+  function doTackle(p, sliding) {
+    if (!game || game.state !== "play" || game.paused || !p || p.tackle > 0 || p.slide > 0) return;
+    p.tackle = 0.38;
+    if (sliding) p.slide = 0.62;
     const b = game.ball;
-    if (b.owner && b.owner.team !== p.team && dist(p.x, p.y, b.owner.x, b.owner.y) < 3.2) {
+    if (b.owner && b.owner.team !== p.team && dist(p.x, p.y, b.owner.x, b.owner.y) < (sliding ? 2.35 : 1.65)) {
       const win = clamp(0.42 + (p.ovr - b.owner.ovr) * 0.02, 0.16, 0.86);
       if (Math.random() < win) {
         const victim = b.owner;
@@ -694,7 +780,7 @@
         p.tackles++;
         game.stats.tackles++;
         game.events.push({ minute: Math.round(game.clock), text: `${p.name}, 깔끔한 태클로 ${victim.name}에게서 볼을 뺏습니다!` });
-      } else {
+      } else if (sliding) {
         const spot = { x: b.owner.x, y: b.owner.y };
         game.events.push({ minute: Math.round(game.clock), text: `${p.name}의 태클이 늦었습니다. 파울!` });
         setDead("foul", 1.1, spot.x, spot.y, b.owner.team);
@@ -705,11 +791,16 @@
   function monHasBall(p) {
     const b = game.ball;
     b.owner = p;
+    b.spin = 0;
+    b.passTarget = null;
     b.vx = b.vy = b.vz = 0;
     b.z = 0.11;
     b.noPickup = 0.05;
     b.lastTouch = p;
-    if (p.team === "home" && game.mode === "manager") game.controlled = p;
+    if (p.team === "home" && game.mode === "manager" && game.controlled !== p) {
+      game.controlled = p;
+      game.charging = false;
+    }
     return p;
   }
 
@@ -722,6 +813,9 @@
     b.x = clamp(x, -HALF_L + 1, HALF_L - 1);
     b.y = clamp(y, -HALF_W + 0.8, HALF_W - 0.8);
     game.state = "dead";
+    game.charging = false;
+    b.passFrom = b.passTarget = null;
+    b.spin = 0;
     const thrower = nearestToBall(team, type === "goalkick");
     if (thrower) {
       thrower.x = b.x - (thrower.team === "home" ? 0.9 : -0.9);
@@ -785,6 +879,7 @@
     const conceding = team === "home" ? "away" : "home";
     game.dead = { type: "goal", timer: 3.4, duration: 3.4, team: conceding, thrower: null, kickoff: conceding };
     game.state = "dead";
+    game.charging = false;
     game.ball.vx = game.ball.vy = game.ball.vz = 0;
     game.ball.owner = null;
     updateRadar();
@@ -807,10 +902,7 @@
       const spd = Math.min(3.6, len * 2.2);
       p.vx = lerp(p.vx, (dx / (len || 1)) * spd, 1 - Math.exp(-5 * dt));
       p.vy = lerp(p.vy, (dy / (len || 1)) * spd, 1 - Math.exp(-5 * dt));
-      p.x = clamp(p.x + p.vx * dt, -HALF_L - 3, HALF_L + 3);
-      p.y = clamp(p.y + p.vy * dt, -HALF_W - 3, HALF_W + 3);
-      p.moving = Math.hypot(p.vx, p.vy);
-      p.anim += dt * (3 + p.moving * 1.4);
+      advancePlayer(p, p.vx, p.vy, dt);
     }
     if (d.timer > 0) return;
 
@@ -833,6 +925,11 @@
 
   /* ─────────────────────────── AI ─────────────────────────── */
   function updateChasers() {
+    game.support = null;
+    if (keys.q && game.ball.owner?.team === "away") {
+      const backup = nearestToBall("home", true, game.controlled);
+      if (backup && dist(backup.x, backup.y, game.ball.x, game.ball.y) <= 22) game.support = backup;
+    }
     for (const team of ["home", "away"]) {
       if (game.ball.owner && game.ball.owner.team === team) {
         game.chaser[team] = null;
@@ -859,7 +956,8 @@
   function aiTarget(p) {
     const b = game.ball;
     const myTeamHas = b.owner && b.owner.team === p.team;
-    const anchor = anchorOf(p, b);
+    const tactic = p.team === "home" ? game.tactic : 0;
+    const anchor = anchorOf(p, b, tactic);
 
     if (p.role === "GK") {
       const gx = (p.team === "home" ? -1 : 1) * (HALF_L - 2.4);
@@ -867,7 +965,8 @@
       return { x: gx, y: gy };
     }
 
-    if (!myTeamHas && game.chaser[p.team] === p) {
+    if (!b.owner && b.passTarget?.player === p) return b.passTarget;
+    if (!myTeamHas && (game.chaser[p.team] === p || game.support === p)) {
       const lead = clamp(dist(p.x, p.y, b.x, b.y) * 0.06, 0.05, 0.45);
       return { x: b.x + b.vx * lead, y: b.y + b.vy * lead };
     }
@@ -891,7 +990,7 @@
     }
 
     if (b.owner) {
-      if (p.role === "DEF") {
+      if (p.role === "DEF" && !myTeamHas && tactic === 0) {
         const target = nearestOpponent(p);
         if (target) {
           const goalX = (p.team === "home" ? -1 : 1) * HALF_L;
@@ -921,62 +1020,99 @@
     }
     const mate = pickPassTarget(p);
     if (mate && Math.random() < 0.82) {
-      doPass(p, true);
+      doPass(p);
       return;
     }
   }
 
   /* ─────────────────────────── 업데이트 ─────────────────────────── */
+  function advancePlayer(p, targetVx, targetVy, dt) {
+    const previousSpeed = p.moving;
+    let turn = 0;
+    if (Math.hypot(targetVx, targetVy) > 0.24 && p.kick <= 0 && p.slide <= 0) {
+      const direction = Math.atan2(targetVy, targetVx);
+      const delta = direction - p.heading;
+      turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+      const turnRate = lerp(18, 7.4, clamp(previousSpeed / p.speed, 0, 1));
+      p.heading += clamp(turn, -turnRate * dt, turnRate * dt);
+    }
+
+    if (p.slide > 0) {
+      const slideSpeed = p.slide * 7.5;
+      targetVx = Math.cos(p.heading) * slideSpeed;
+      targetVy = Math.sin(p.heading) * slideSpeed;
+    } else if (p.kick <= 0) {
+      const throttle = 1 - Math.abs(turn) / Math.PI * 0.46;
+      targetVx *= throttle;
+      targetVy *= throttle;
+    }
+    const braking = Math.hypot(targetVx, targetVy) < previousSpeed || Math.abs(turn) > 0.8;
+    const acceleration = braking ? 24 : 19;
+    const dx = targetVx - p.vx, dy = targetVy - p.vy;
+    const impulse = Math.min(1, dt * acceleration / (Math.hypot(dx, dy) || 1));
+    p.vx += dx * impulse;
+    p.vy += dy * impulse;
+    p.x = clamp(p.x + p.vx * dt, -HALF_L - 3, HALF_L + 3);
+    p.y = clamp(p.y + p.vy * dt, -HALF_W - 3, HALF_W + 3);
+    p.moving = Math.hypot(p.vx, p.vy);
+    p.facing = Math.cos(p.heading) < 0 ? -1 : 1;
+    p.lean = lerp(p.lean, clamp(turn * p.moving * 0.034, -0.25, 0.25), 1 - Math.exp(-10 * dt));
+    p.acceleration = lerp(p.acceleration, (p.moving - previousSpeed) / dt, 1 - Math.exp(-9 * dt));
+    p.stride += p.moving * dt * TAU / lerp(1.55, 3.35, clamp(p.moving / 8, 0, 1));
+    p.anim += dt * (3 + p.moving * 1.2);
+    p.dive = Math.max(0, p.dive - dt);
+    p.slide = Math.max(0, p.slide - dt);
+    p.tackle = Math.max(0, p.tackle - dt);
+    p.kick = Math.max(0, p.kick - dt);
+    p.stun = Math.max(0, p.stun - dt);
+  }
+
   function updatePlayers(dt) {
     const b = game.ball;
+    const controlled = game.controlled;
+    const input = readMoveInput();
     updateChasers();
 
     for (const p of game.players) {
-      if (p.dive > 0) p.dive -= dt;
-      if (p.slide > 0) p.slide -= dt;
-      if (p.stun > 0) {
-        p.stun -= dt;
+      if (p.stun > 0 || p.dive > 0) {
+        advancePlayer(p, 0, 0, dt);
         continue;
       }
 
-      if (p === game.controlled && game.state === "play") {
-        const inp = readMoveInput();
-        const wantSprint = isSprinting() && p.stamina > 6;
-        const spd = p.speed * (wantSprint ? 1.3 : 1) * (p.slide > 0 ? 0.42 : 1);
-        const k = 1 - Math.exp(-15 * dt);
-        p.vx = lerp(p.vx, inp.x * spd, k);
-        p.vy = lerp(p.vy, inp.y * spd, k);
-        if (wantSprint && (inp.x || inp.y)) {
-          p.stamina = clamp(p.stamina - 12 * dt, 4, 100);
-        } else {
-          p.stamina = clamp(p.stamina + 3.6 * dt, 4, 100);
-        }
-        if (Math.abs(inp.x) > 0.2) p.facing = inp.x > 0 ? 1 : -1;
-        // 아무 입력이 없을 때는 AI가 이어서 플레이해 경기가 멈추지 않게 한다.
-        p.idle = !inp.x && !inp.y ? (p.idle || 0) + dt : 0;
+      if (p === controlled) {
+        const moving = !!(input.x || input.y);
+        const guarding = keys.c;
+        const sprint = isSprinting() && p.stamina > 6 && moving && !guarding;
+        const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * (b.owner === p ? 0.91 : 1);
+        advancePlayer(p, input.x * speed, input.y * speed, dt);
+        p.stamina = clamp(p.stamina + (sprint ? -10 : 3.6) * dt, 4, 100);
+        p.idle = moving || guarding || game.charging ? 0 : p.idle + dt;
         if (b.owner === p && p.idle > 2.2) aiWithBall(p, dt);
       } else {
-        const t = aiTarget(p);
-        const dx = t.x - p.x;
-        const dy = t.y - p.y;
-        const d = Math.hypot(dx, dy);
-        let spd = p.speed;
-        if (b.owner === p) spd *= 0.9;
-        else if (game.chaser[p.team] === p) spd *= 1.14;
-        if (p.slide > 0) spd *= 0.4;
-        const desired = d > 0.5 ? Math.min(spd, d * 2.4) : 0;
-        const k = 1 - Math.exp(-7.5 * dt);
-        p.vx = lerp(p.vx, (dx / (d || 1)) * desired, k);
-        p.vy = lerp(p.vy, (dy / (d || 1)) * desired, k);
-        if (Math.abs(p.vx) > 0.35) p.facing = p.vx > 0 ? 1 : -1;
-        p.stamina = clamp(p.stamina + (d < 0.6 ? 6 : 1.4) * dt, 4, 100);
-        if (b.owner === p) aiWithBall(p, dt);
-      }
+        const target = aiTarget(p);
+        const dx = target.x - p.x, dy = target.y - p.y;
+        const distance = Math.hypot(dx, dy);
+        let speed = p.speed;
+        if (b.owner === p) speed *= 0.9;
+        else if (game.chaser[p.team] === p || game.support === p) speed *= 1.12;
+        const throttle = distance > 0.45 ? Math.min(speed / distance, 2.4) : 0;
+        advancePlayer(p, dx * throttle, dy * throttle, dt);
+        p.stamina = clamp(p.stamina + (distance < 0.6 ? 6 : 1.4) * dt, 4, 100);
 
-      p.x = clamp(p.x + p.vx * dt, -HALF_L - 3, HALF_L + 3);
-      p.y = clamp(p.y + p.vy * dt, -HALF_W - 3, HALF_W + 3);
-      p.moving = Math.hypot(p.vx, p.vy);
-      p.anim += dt * (3.4 + p.moving * 1.5);
+        if (b.owner === p) aiWithBall(p, dt);
+        else if (b.owner && b.owner.team !== p.team && (p === game.chaser[p.team] || p === game.support)
+          && game.time >= (p.challengeAfter || 0) && dist(p.x, p.y, b.x, b.y) < 1.4) {
+          p.challengeAfter = game.time + 1.45;
+          p.tackle = 0.38;
+          const protectedBall = b.owner === controlled && keys.c;
+          if (Math.random() < (protectedBall ? 0.17 : 0.4)) {
+            b.owner.stun = 0.23;
+            p.tackles++;
+            if (p.team === "home") game.stats.tackles++;
+            monHasBall(p);
+          }
+        }
+      }
     }
 
     // 간단한 몸싸움 분리
@@ -1004,42 +1140,56 @@
 
     if (b.owner) {
       const o = b.owner;
-      const sp = Math.hypot(o.vx, o.vy);
-      const ahead = 0.62;
-      const tx = o.x + (sp > 0.25 ? (o.vx / sp) * ahead : (o.team === "home" ? 0.42 : -0.42));
-      const ty = o.y + (sp > 0.25 ? (o.vy / sp) * ahead : 0);
-      b.x = lerp(b.x, tx, 1 - Math.exp(-17 * dt));
-      b.y = lerp(b.y, ty, 1 - Math.exp(-17 * dt));
+      const run = clamp(o.moving / 8, 0, 1);
+      const touch = 0.5 + 0.5 * Math.cos(o.stride * 2);
+      const ahead = 0.37 + run * (0.28 + 0.37 * touch);
+      const lateral = Math.sin(o.stride) * run * 0.17;
+      const forwardX = Math.cos(o.heading), forwardY = Math.sin(o.heading);
+      const previousX = b.x, previousY = b.y;
+      b.x = lerp(b.x, o.x + forwardX * ahead - forwardY * lateral, 1 - Math.exp(-14 * dt));
+      b.y = lerp(b.y, o.y + forwardY * ahead + forwardX * lateral, 1 - Math.exp(-14 * dt));
       b.z = 0.11;
       b.vx = o.vx;
       b.vy = o.vy;
       b.vz = 0;
-      b.rot += sp * dt * 1.5;
-      if (dist(b.x, b.y, o.x, o.y) > 2.6) {
+      b.rot += dist(b.x, b.y, previousX, previousY) / 0.11;
+      if (Math.abs(b.x) > HALF_L || Math.abs(b.y) > HALF_W + 0.25) {
+        b.owner = null;
+        b.lastTouch = o;
+        checkBounds();
+      } else if (dist(b.x, b.y, o.x, o.y) > 2.6) {
         b.owner = null;
         b.lastTouch = o;
       }
       return;
     }
 
+    const speed = Math.hypot(b.vx, b.vy);
+    if (b.spin && speed > 1) {
+      const bend = b.spin * dt / speed;
+      const vx = b.vx;
+      b.vx = vx * Math.cos(bend) - b.vy * Math.sin(bend);
+      b.vy = vx * Math.sin(bend) + b.vy * Math.cos(bend);
+      b.spin *= Math.exp(-1.2 * dt);
+    }
     b.x += b.vx * dt;
     b.y += b.vy * dt;
-    b.z += b.vz * dt;
-    b.vz -= 12 * dt;
-    if (b.z <= 0) {
-      b.z = 0;
-      if (Math.abs(b.vz) > 1.4) {
-        b.vz = -b.vz * 0.48;
-        b.vx *= 0.94;
-        b.vy *= 0.94;
+    b.z += b.vz * dt - GRAVITY * dt * dt / 2;
+    b.vz -= GRAVITY * dt;
+    if (b.z <= 0.11) {
+      b.z = 0.11;
+      if (b.vz < -1.5) {
+        b.vz *= -0.43;
+        b.vx *= 0.82;
+        b.vy *= 0.82;
       } else {
         b.vz = 0;
-        const fr = Math.exp(-2.0 * dt);
-        b.vx *= fr;
-        b.vy *= fr;
+        const roll = Math.max(0, 1 - BALL_ROLL_DECEL * dt / (speed || 1));
+        b.vx *= roll;
+        b.vy *= roll;
       }
     }
-    b.rot += Math.hypot(b.vx, b.vy) * dt * 1.1;
+    b.rot += speed * dt / 0.11;
     b.trail = b.trail || [];
     if (Math.hypot(b.vx, b.vy) > 6) {
       b.trail.push({ x: b.x, y: b.y, z: b.z });
@@ -1052,7 +1202,7 @@
     for (const p of game.players) {
       if (p.role !== "GK") continue;
       const toward = p.team === "home" ? b.vx < -6 : b.vx > 6;
-      if (!toward) continue;
+      if (!toward || p.dive > 0) continue;
       if (dist(p.x, p.y, b.x, b.y) < 1.9 && b.z < 2.6) {
         const chance = clamp(0.28 + p.ovr * 0.003, 0.32, 0.58);
         if (Math.random() < chance) {
@@ -1074,9 +1224,9 @@
       let best = null;
       let bestD = 1.4;
       for (const p of game.players) {
-        if (b.passFrom === p) continue;
+        if (b.passFrom === p && speed > 1.5) continue;
         const d = dist(p.x, p.y, b.x, b.y);
-        if (d < bestD && b.z < 1.2) {
+        if (d < bestD && b.z < 0.95) {
           bestD = d;
           best = p;
         }
@@ -1185,6 +1335,7 @@
 
   function startHalftime() {
     game.state = "halftime";
+    game.charging = false;
     game.halfTimer = 2.8;
     game.clock = 45;
     const b = game.ball;
@@ -1715,6 +1866,7 @@
 
   function drawScene() {
     if (!game || !ctx || !dom) return;
+    if (stadium) { stadium.render(); return; }
     const W = game.W;
     const H = game.H;
     ctx.clearRect(0, 0, W, H);
@@ -1860,6 +2012,7 @@
   function openPausePanel() {
     if (!game || game.state === "finished") return;
     game.paused = true;
+    game.charging = false;
     dom.panel.innerHTML = `
       <h2>⏸ 일시정지</h2>
       <p>${shorten(game.myName, 14)} ${game.score.my} : ${game.score.opp} ${shorten(game.oppName, 14)} · ${Math.floor(game.clock)}'</p>
@@ -1869,7 +2022,7 @@
         <button type="button" class="arc-btn is-ghost" data-panel="quit">✕ 경기 나가기</button>
       </div>
       <div class="arc-panel-help">
-        <b>WASD/방향키</b> 이동 · <b>Shift</b> 질주 · <b>Space</b> 패스 · <b>J/X</b> 슛(홀드) · <b>K/C</b> 태클 · <b>Q</b> 선수 전환
+        ${CONTROLS}
       </div>
     `;
     dom.modal.classList.add("is-show");
@@ -1979,7 +2132,7 @@
           : ""
       }
       <div class="arc-panel-actions">
-        <button type="button" class="arc-btn is-primary" data-panel="apply">✅ 결과 반영</button>
+        <button type="button" class="arc-btn is-primary" data-panel="apply">${game.cfg.onFinish ? "결과 반영" : "경기 마치기"}</button>
         <button type="button" class="arc-btn" data-panel="restart">🔁 다시 뛰기</button>
       </div>
     `;
@@ -2027,7 +2180,7 @@
       // 프레임이 끊기는 환경에서도 실제 시간만큼 경기가 진행되도록 서브스텝으로 나눠 계산한다.
       const frameDt = clamp((ts - lastTs) / 1000, 0.001, 0.5);
       lastTs = ts;
-      const steps = Math.min(10, Math.max(1, Math.ceil(frameDt / 0.05)));
+      const steps = Math.min(32, Math.max(1, Math.ceil(frameDt * game.speed / 0.02)));
       const dt = frameDt / steps;
       for (let i = 0; i < steps; i++) update(dt);
       drawScene();
@@ -2042,6 +2195,10 @@
     if (rafId) cancelAnimationFrame(rafId);
     rafId = null;
     clearTimeout(bannerTimer);
+    stadium?.dispose();
+    stadium = null;
+    for (const k of Object.keys(keys)) delete keys[k];
+    touchInput.x = touchInput.y = 0;
     unbindInput();
     window.removeEventListener("resize", resizeCanvas);
     if (dom && dom.overlay && dom.overlay.parentNode) dom.overlay.remove();
@@ -2105,8 +2262,7 @@
       stamina: 100,
       playerId: null,
     }));
-    const focusIdx = lineup.findIndex((p) => p.pos === (player.position || "ST"));
-    const idx = focusIdx >= 0 ? focusIdx : 9;
+    const idx = slotForPos(player.position || "ST");
     lineup[idx] = {
       name: player.name || "내 선수",
       pos: player.position || "ST",
@@ -2164,14 +2320,15 @@
     const bridge = window.__KICKRU_BRIDGE__;
     const life = bridge?.life;
     const player = life?.core?.player;
-    if (!player) {
-      careerToast("먼저 선수 커리어를 시작해 주세요!");
-      return;
-    }
+
     const clubId = life?.core?.clubId;
     const club = clubId && bridge?.r6?.clubMap ? bridge.r6.clubMap[clubId] : null;
     if (!club) {
-      careerToast("프로 구단 소속 선수만 직접 경기를 뛸 수 있어요. 데뷔 후 이용해 주세요!");
+      open({
+        mode: "player", competition: "연습 경기", myName: "킥루 블루", oppName: "킥루 레드",
+        focusName: player?.name || "내 선수", focusPosition: player?.position || "ST",
+        focusOvr: player ? careerOvr(life) : 75,
+      });
       return;
     }
 
@@ -2213,10 +2370,7 @@
     const bridge = window.__KICKRU_BRIDGE__;
     const hasCareer = !!(bridge?.life?.core?.player && bridge?.life?.core?.clubId);
     let fab = document.getElementById("arc-career-fab");
-    if (!hasCareer) {
-      if (fab) fab.remove();
-      return;
-    }
+
     if (!fab) {
       fab = document.createElement("button");
       fab.type = "button";
@@ -2227,6 +2381,8 @@
       fab.addEventListener("click", openCareerMatch);
       document.body.appendChild(fab);
     }
+    const label = hasCareer ? "직접 뛰기" : "연습 경기";
+    if (fab.lastElementChild.textContent !== label) fab.lastElementChild.textContent = label;
     const inManager = document.body.classList.contains("is-manager-mode");
     const overlayOpen = !!document.getElementById("arc-overlay");
     fab.style.display = inManager || overlayOpen ? "none" : "inline-flex";

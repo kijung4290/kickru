@@ -1929,7 +1929,8 @@
                   ${nextOppName ? `vs ${escapeHtml(nextOppName)} (전력 ${getClubStrength(state, nextOppId)})` : "이번 라운드는 부전승(휴식)입니다"}
                 </div>
                 <div class="gm-btn-row" style="margin-bottom:6px;">
-                  <button type="button" class="gm-btn is-primary" id="gm-live-start" style="min-height:48px;font-size:14px;">
+                  ${nextOppName ? '<button type="button" class="gm-btn is-primary" id="gm-live-direct">3D 경기 직접 플레이</button>' : ""}
+                  <button type="button" class="gm-btn" id="gm-live-start" style="min-height:48px;font-size:14px;">
                     ${nextOppName ? "📺 FM 실황 경기 입장 (2D 라이브)" : "⏩ 휴식 라운드 진행하기"}
                   </button>
                 </div>
@@ -1980,6 +1981,10 @@
       </section>
     `;
 
+    document.getElementById("gm-live-direct")?.addEventListener("click", () => {
+      startLiveMatch(state);
+      launchArcadeMatch();
+    });
     document.getElementById("gm-live-start")?.addEventListener("click", () => {
       startLiveMatch(state);
     });
@@ -3920,13 +3925,20 @@
     const baseMy = isHome ? lm.hg : lm.ag;
     const baseOpp = isHome ? lm.ag : lm.hg;
 
+    const formation = getFormationCoords(state.formation);
+    const slots = (FORMATIONS[state.formation] || FORMATIONS["4-3-3"]).slots;
     window.__KICKRU_ARCADE__.open({
       mode: "manager",
       competition: lm.compName,
       myName: isHome ? lm.homeName : lm.awayName,
       oppName: isHome ? lm.awayName : lm.homeName,
       mySide: lm.mySide,
-      myPlayers: lm.myLineup.map((p) => ({
+      myPlayers: lm.myLineup.map((p, i) => ({
+        shape: {
+          x: (formation[i][0] - 0.5) * 105,
+          y: (formation[i][1] - 0.5) * 68,
+          role: POS_GROUP[slots[i]],
+        },
         name: p.name,
         pos: p.pos,
         ovr: p.ovr,
