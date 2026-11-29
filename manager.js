@@ -3905,6 +3905,72 @@
     showToast(`${lm.homeName} ${lm.hg} : ${lm.ag} ${lm.awayName} · 최종 경기 기록 반영 완료! (슈판 ${lm.stats.shotsHome}, 패스 ${lm.stats.passHome}, 수비타드 ${lm.stats.clearHome})`);
   }
 
+  // 라이브 매치를 직접 조작하는 아케이드 경기로 인계한다.
+  function launchArcadeMatch() {
+    if (!liveMatch || liveMatch.finished) return;
+    if (!window.__KICKRU_ARCADE__?.open) {
+      showToast("직접 플레이 엔진을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.");
+      return;
+    }
+    const lm = liveMatch;
+    stopLiveTimers();
+    lm.paused = true;
+
+    const isHome = lm.mySide === "home";
+    const baseMy = isHome ? lm.hg : lm.ag;
+    const baseOpp = isHome ? lm.ag : lm.hg;
+
+    window.__KICKRU_ARCADE__.open({
+      mode: "manager",
+      competition: lm.compName,
+      myName: isHome ? lm.homeName : lm.awayName,
+      oppName: isHome ? lm.awayName : lm.homeName,
+      mySide: lm.mySide,
+      myPlayers: lm.myLineup.map((p) => ({
+        name: p.name,
+        pos: p.pos,
+        ovr: p.ovr,
+        stamina: Math.round(p.stamina),
+        playerId: p.playerId,
+      })),
+      oppPlayers: lm.oppLineup.map((p) => ({ name: p.name, pos: p.pos, ovr: p.ovr })),
+      myStrength: computeTeamStats(state).total,
+      oppStrength: lm.oppStrength,
+      startScore: { my: baseMy, opp: baseOpp },
+      startMinute: Math.round(lm.minute),
+      colorSeed: isHome ? 0 : 4,
+      onFinish: (res) => {
+        lm.hg = isHome ? res.myScore : res.oppScore;
+        lm.ag = isHome ? res.oppScore : res.myScore;
+        for (const ev of res.goals) {
+          if (ev.team !== "my" || ev.ownGoal || !ev.playerId) continue;
+          const mp = lm.myLineup.find((x) => x.playerId === ev.playerId);
+          if (mp) {
+            mp.goals++;
+            mp.rating = clamp(mp.rating + 0.4, 4.5, 10);
+            lm.myScorers.push(mp.name);
+          }
+        }
+        lm.stats.shotsHome += isHome ? res.stats.shotsMy : res.stats.shotsOpp;
+        lm.stats.shotsAway += isHome ? res.stats.shotsOpp : res.stats.shotsMy;
+        lm.stats.onTargetHome += isHome ? res.stats.onTargetMy : res.stats.onTargetOpp;
+        lm.stats.onTargetAway += isHome ? res.stats.onTargetOpp : res.stats.onTargetMy;
+        lm.minute = 90;
+        lm.finished = true;
+        lm.halftimeWaiting = false;
+        lm.paused = false;
+        lm.logs.unshift({ min: 90, text: `🎮 감독이 직접 뛴 경기 종료: ${lm.homeName} ${lm.hg} : ${lm.ag} ${lm.awayName}`, type: "info" });
+        finalizeLiveMatch();
+      },
+      onCancel: () => {
+        lm.paused = false;
+        startLiveTimers();
+        updateLiveMatchDOM();
+        showToast("직접 플레이를 취소하고 실시간 중계로 돌아왔습니다.");
+      },
+    });
+  }
+
   function stepPitchPhysics() {
     if (!liveMatch || liveMatch.paused || liveMatch.halftimeWaiting) return;
     const lm = liveMatch;
@@ -4507,6 +4573,7 @@
             <span class="gm-badge">${escapeHtml(lm.compName)}</span>
           </div>
           <div class="gm-appbar-actions">
+            <button type="button" class="gm-btn-sm" id="gm-live-arcade" ${lm.finished ? "disabled" : ""}>🎮 직접 플레이</button>
             <button type="button" class="gm-btn-sm is-primary" id="gm-live-exit">✅ ${lm.finished ? "경기장 나가기 (결과 반영)" : "스킵 후 결과 반영"}</button>
           </div>
         </header>
@@ -4643,6 +4710,7 @@
     `;
 
     document.getElementById("gm-live-exit").addEventListener("click", finalizeLiveMatch);
+    document.getElementById("gm-live-arcade").addEventListener("click", launchArcadeMatch);
     document.getElementById("gm-spd-pause").addEventListener("click", () => {
       if (liveMatch.finished || liveMatch.halftimeWaiting) return;
       liveMatch.paused = !liveMatch.paused;

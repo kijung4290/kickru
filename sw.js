@@ -4,7 +4,7 @@ self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
-      cache.addAll(["./", "./index.html", "./editor.css", "./editor.js", "./manager.css", "./manager.js", "./save-manager.js", "./manifest.webmanifest"]).catch(() => {})
+      cache.addAll(["./", "./index.html", "./editor.css", "./editor.js", "./manager.css", "./manager.js", "./save-manager.js", "./arcade.css", "./arcade.js", "./manifest.webmanifest"]).catch(() => {})
     )
   );
 });
