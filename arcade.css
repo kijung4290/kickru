@@ -844,3 +844,30 @@ body.is-manager-mode .arc-career-fab {
   .arc-scoreboard { top: 8px; left: 8px; max-width: calc(100% - 16px); }
   .arc-topbar { top: 65px; right: 8px; }
 }
+
+/* ── 실황 해설 자막 ─────────────────────────────────────── */
+.arc-comm {
+  position: absolute;
+  left: 50%;
+  bottom: 118px;
+  transform: translate(-50%, 6px);
+  max-width: min(640px, calc(100% - 32px));
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: rgba(8, 14, 22, 0.78);
+  border-left: 3px solid #fde047;
+  color: #f8fafc;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.arc-comm.is-show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}

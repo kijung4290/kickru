@@ -3,6 +3,16 @@
 (() => {
   "use strict";
   const scriptBase = new URL(".", document.currentScript.src);
+  // 실사 선수 모형(GLB)은 한 번만 받아 파싱하고 경기마다 복제해 쓴다. 실패하면 다음 경기에서 다시 시도한다.
+  let skinnedAsset = null;
+  function loadSkinnedAsset() {
+    if (!skinnedAsset) {
+      skinnedAsset = new Promise((resolve, reject) =>
+        new window.THREE.GLTFLoader().load(new URL("models/footballer.glb?v=2", scriptBase).href, resolve, undefined, reject));
+      skinnedAsset.catch(() => { skinnedAsset = null; });
+    }
+    return skinnedAsset;
+  }
   function create(canvas, game) {
     const T = window.THREE;
     const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -259,6 +269,7 @@
     const neckGeo = capsule(.056, .045);
     const shortsLegGeo = capsule(.088, .09);
     const parts = new Map();
+    let building = null; // 지금 만드는 선수
     function joint(parent,x,y,z) {
       const node=new T.Object3D();
       node.position.set(x,y,z); parent.add(node); return node;
@@ -268,7 +279,7 @@
       node.scale.set(w,h,d);
       const key = geometry.uuid + material.uuid;
       if(!parts.has(key)) parts.set(key,{geometry,material,entries:[]});
-      parts.get(key).entries.push({node,color});
+      parts.get(key).entries.push({node,color,owner:building});
       return node;
     }
 
@@ -371,6 +382,8 @@
     }
 
     const figures = [...game.players, ...(game.officials || [])].map(p => {
+      building = p;
+      let number = null, numberMap = null;
       const root = new T.Group();
       const body = joint(root,0,0.9,0);
       const kit = p.role==="GK" ? game.kits[p.team==="home"?"myGk":"oppGk"] : p.colors;
@@ -397,12 +410,12 @@
       for (const geo of hairGeos[style]) part(neck,geo,p.hair,0,.138,0,1,1,1,hairMat);
       // 등번호와 이름
       if (p.team !== "ref") {
-        const digits=texture(128,128,(c,w,h)=>{
+        const digits=numberMap=texture(128,128,(c,w,h)=>{
           c.fillStyle=kit.num; c.textAlign="center";
           c.font="bold 18px Arial"; c.fillText(String(p.name || "").slice(0, 10).toUpperCase(),w/2,22);
           c.font="bold 84px Arial"; c.fillText(String(p.num),w/2,108);
         });
-        const number=mesh(plane,basic({map:digits,transparent:true,depthWrite:false}),0,.33,-.14,.24,.24,1,body);
+        number=mesh(plane,basic({map:digits,transparent:true,depthWrite:false}),0,.33,-.14,.24,.24,1,body);
         number.rotation.y=Math.PI;
       }
       scene.add(root);
@@ -435,7 +448,7 @@
         return {hip,knee,arm,elbow,sign};
       });
       root.rotation.y=p.facing*Math.PI/2;
-      return {p,root,body,neck,limbs,ready:0,cheer:0,overhead:0,shield:0,idleT:0,yaw:root.rotation.y};
+      return {p,root,body,neck,limbs,number,numberMap,ready:0,cheer:0,overhead:0,shield:0,idleT:0,yaw:root.rotation.y};
     });
     const batches=[];
     const smallParts = new Set([torus, box, sphere]);
@@ -572,9 +585,23 @@
       // 골이 들어가면 1초 동안은 출렁이는 골망을 보여 주고, 그다음 득점자를 가까이 잡는다 (자책골은 제외).
       const d = game.state === "dead" ? game.dead : null;
       const scorer = d?.type === "goal" && !d.ownGoal && d.duration - d.timer > 1 ? d.scorer : null;
-      const view = scorer ? "goal" : game.cameraView;
+      const view = game.state === "intro" ? "intro" : game.state === "replay" ? "replay" : scorer ? "goal" : game.cameraView;
       let fov = 39;
-      if (view === "goal") {
+      if (view === "intro") {
+        // 경기 소개: 높은 곳에서 경기장을 돌며 내려온다.
+        const k = 1 - Math.max(0, game.introT) / 4;
+        const a = -0.95 + k * 1.3;
+        desiredTarget.set(0, 0, 0);
+        desiredEye.set(Math.sin(a) * 78, 40 - k * 18, Math.cos(a) * 78);
+        fov = 42;
+      } else if (view === "replay") {
+        // 리플레이: 공 가까이 낮은 곳에서 천천히 돌며 비춘다.
+        const r = game.replay;
+        const a = (r?.angle || 0) + (r?.t || 0) * 0.25;
+        desiredTarget.set(b.x, Math.max(0.9, b.z), -b.y);
+        desiredEye.set(b.x + Math.sin(a) * 9.5, 2.6, -b.y + Math.cos(a) * 9.5);
+        fov = 40;
+      } else if (view === "goal") {
         desiredTarget.set(scorer.x, 1.1, -scorer.y);
         desiredEye.set(scorer.x*0.96, 4.6*narrow, -scorer.y+11*narrow);
         fov = 34;
@@ -610,7 +637,7 @@
       }
       camera.lookAt(target);
       // 카메라가 가까운 쪽 관중석 뒤에 있을 때만 그 관중석을 숨긴다.
-      stands[2].visible = view === "pro";
+      stands[2].visible = camera.position.z < 38; // 카메라가 가까운 쪽 관중석 뒤에 있을 때만 숨긴다
     }
 
     // ── 키프레임 동작: 실제 축구 동작을 단계별 자세(관절 각도, 라디안)로 적고 부드럽게 잇는다 ──
@@ -659,12 +686,232 @@
     // (상체를 뒤로 눕히면 골반도 함께 기울어 다리가 앞으로 들리므로, 엉덩이 각에서 상체 각을 빼 앞다리가 땅과 나란하게 한다)
     const SLIDE = [[0,-.6,.3,-.2,.5,.1,.1,0],[.15,-.95,.08,-.4,1.3,-.6,.45,.6],[.6,-.62,.05,-.2,1.45,-.95,.58,.9],[.85,-.85,.4,-.5,1.7,-.6,.45,.6],[1,-.3,.4,-.4,.6,0,.05,0]];
 
+    // ── 실사 선수 모형 (Quaternius Ultimate Modular Characters, CC0) ──
+    // 서 있기·걷기·달리기(앞·뒤·옆)는 모형에 담긴 동작 클립으로 움직이고, 클립에 없는 축구 동작
+    // (킥·태클·슬라이딩·헤딩·다이빙·세리머니·개인기)은 숨겨 둔 기본 인형의 관절 방향에 뼈를 맞춰 섞는다.
+    // 모형을 못 불러오면 기본 인형을 그대로 쓴다.
+    const skinned = { ready: false };
+    const zeroMatrix = new T.Matrix4().makeScale(0, 0, 0);
+    const _v1 = new T.Vector3(), _v2 = new T.Vector3(), _v3 = new T.Vector3();
+    const _q1 = new T.Quaternion(), _q2 = new T.Quaternion(), _q3 = new T.Quaternion();
+    const UP = new T.Vector3(0, 1, 0);
+    const _w = Array.from({ length: 8 }, () => new T.Vector3()); // driveSkinned 임시 벡터
+    let disposed = false;
+    function loadSkinned() {
+      if (!T.GLTFLoader || !T.SkeletonUtils) return;
+      loadSkinnedAsset().then((gltf) => {
+        if (disposed) return; // 받는 사이 경기를 닫았다
+        try { setupSkinned(gltf); skinned.ready = true; }
+        catch (e) { console.warn("[kickru] 실사 선수 모형을 쓰지 못해 기본 모형으로 그립니다", e); }
+      }, (e) => console.warn("[kickru] 실사 선수 모형을 불러오지 못했습니다", e));
+    }
+    function setupSkinned(gltf) {
+      const clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]));
+      const base = {};
+      gltf.scene.traverse((o) => { if (o.isMesh) base[o.material.name] = o.material; });
+      const tinted = (name, color, rough = 0.8) => {
+        const m = base[name].clone();
+        m.color = new T.Color(color);
+        m.roughness = rough;
+        m.metalness = 0;
+        own(m);
+        return m;
+      };
+      const kitCache = new Map();
+      const kitMats = (kit, bootColor) => {
+        const key = [kit.shirt, kit.shorts, kit.socks, bootColor].join("|");
+        if (!kitCache.has(key)) {
+          kitCache.set(key, {
+            shirt: tinted("LightBrown", kit.shirt, 0.85),
+            shorts: tinted("LightBlue", kit.shorts, 0.85),
+            boot: tinted("Red_Dark", bootColor, 0.35),
+            sole: tinted("White", "#e5e7e2", 0.6),
+            socks: own(new T.MeshStandardMaterial({ color: kit.socks, roughness: 0.85 })),
+          });
+        }
+        return kitCache.get(key);
+      };
+      const sockGeo = own(new T.CylinderGeometry(0.052, 0.045, 0.3, 12, 1, true));
+      const commits = [];
+      for (const fig of figures) {
+        const p = fig.p;
+        const model = T.SkeletonUtils.clone(gltf.scene);
+        const kit = p.role === "GK" ? game.kits[p.team === "home" ? "myGk" : "oppGk"] : p.colors;
+        const boot = ["#1f2329", "#f2f2ee", "#e8502b", "#2563eb", "#facc15"][(p.slotIdx * 7 + (p.team === "home" ? 0 : 2)) % 5];
+        const mats = kitMats(kit, boot);
+        const skin = tinted("Skin", p.skin, 0.6);
+        const skinDark = tinted("Skin_Darker", new T.Color(p.skin).multiplyScalar(0.82), 0.6);
+        const hair = tinted("Hair", p.hair, 0.9);
+        const brows = tinted("Eyebrows", p.hair, 0.9);
+        // 머리 3종 중 하나 (심판은 첫 번째)
+        const head = p.team === "ref" ? 0 : (p.slotIdx * 5 + (p.team === "home" ? 0 : 1)) % 3;
+        ["Head_A", "Head_B", "Head_C"].forEach((n, i) => { const h = model.getObjectByName(n); if (h) h.visible = i === head; });
+        model.traverse((o) => {
+          if (!o.isMesh) return;
+          o.castShadow = true;
+          o.frustumCulled = false;
+          const n = o.material.name;
+          o.material = n === "LightBrown" ? mats.shirt : n === "LightBlue" ? mats.shorts : n === "Red_Dark" ? mats.boot
+            : n === "White" ? mats.sole : n === "Skin" ? skin : n === "Skin_Darker" ? skinDark : n === "Hair" ? hair : n === "Eyebrows" ? brows : o.material;
+        });
+        // GLTFLoader는 이름의 "."을 지우므로 (LowerLeg.L → LowerLegL) 같은 방식으로 찾는다.
+        const bone = (n) => model.getObjectByName(T.PropertyBinding.sanitizeNodeName(n));
+        const bones = {
+          body: bone("Body"), spine: [bone("Abdomen"), bone("Torso"), bone("Chest")], head: bone("Head"),
+          upLeg: { 1: bone("UpperLeg.L"), [-1]: bone("UpperLeg.R") }, lowLeg: { 1: bone("LowerLeg.L"), [-1]: bone("LowerLeg.R") },
+          foot: { 1: bone("Foot.L"), [-1]: bone("Foot.R") },
+          upArm: { 1: bone("UpperArm.L"), [-1]: bone("UpperArm.R") }, lowArm: { 1: bone("LowerArm.L"), [-1]: bone("LowerArm.R") },
+          wrist: { [-1]: bone("Wrist.R") },
+        };
+        // 양말: 정강이 뼈를 따라 무릎 아래부터 발목까지
+        for (const s of [1, -1]) {
+          const sock = new T.Mesh(sockGeo, mats.socks);
+          sock.position.set(0, 0.24, 0);
+          sock.castShadow = true;
+          bones.lowLeg[s].add(sock);
+        }
+        // 등번호·이름: 가슴 뼈 뒤쪽 (심판은 없음)
+        if (p.team !== "ref" && fig.numberMap) {
+          const num = new T.Mesh(plane, basic({ map: fig.numberMap, transparent: true, depthWrite: false }));
+          num.scale.set(0.26, 0.26, 1);
+          bones.spine[2].add(num);
+          num.position.set(0, 0.12, -0.155);
+          num.rotation.y = Math.PI;
+        }
+        // 부심 깃발
+        if (p.role === "AR" && bones.wrist[-1]) {
+          const flagMesh = new T.Mesh(box, basic({ color: 0xfacc15 }));
+          flagMesh.scale.set(0.012, 0.18, 0.22);
+          flagMesh.position.set(0, 0.25, 0.1);
+          bones.wrist[-1].add(flagMesh);
+        }
+        // 다리 길이(쉬는 자세): 정강이 뼈 시작 → 발 뼈
+        model.updateMatrixWorld(true);
+        const shinLen = { 1: 0, [-1]: 0 };
+        for (const s of [1, -1]) shinLen[s] = bones.lowLeg[s].getWorldPosition(_v1).distanceTo(bones.foot[s].getWorldPosition(_v2));
+        const mixer = new T.AnimationMixer(model);
+        const act = (name) => { if (!clips[name]) return null; const a = mixer.clipAction(clips[name]); a.play(); a.setEffectiveWeight(0); return a; };
+        const actions = { idle: act("Idle"), walk: act("Walk"), run: act("Run"), back: act("Run_Back"), left: act("Run_Left"), right: act("Run_Right") };
+        if (Object.values(actions).some((a) => !a) || !bones.body || bones.spine.some((b) => !b)) throw new Error("모형에 필요한 동작·뼈가 없습니다");
+        commits.push(() => {
+          scene.add(model);
+          // 덧입히는 뼈의 클립 자세를 저장해 둔다 (driveSkinned 참고)
+          const posed = [bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k]])]
+            .filter(Boolean).map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone() }));
+          fig.sk = { model, mixer, actions, bones, shinLen, posed };
+          p.__skinned = true;
+          if (fig.number) fig.number.visible = false;
+        });
+      }
+      commits.forEach((c) => c());
+    }
+
+    // 뼈 하나를 세계 좌표의 목표 방향(dir)으로 돌린다. 뼈는 자기 +Y 방향으로 뻗어 있다. w는 섞는 비율.
+    function aimBone(bone, dir, w) {
+      if (!bone || w <= 0) return;
+      bone.updateWorldMatrix(true, false);
+      bone.getWorldQuaternion(_q1);
+      _v3.copy(UP).applyQuaternion(_q1);
+      _q2.setFromUnitVectors(_v3, _v1.copy(dir).normalize());
+      _q2.multiply(_q1);                         // 새 세계 회전
+      bone.parent.getWorldQuaternion(_q3).invert();
+      _q3.multiply(_q2);                         // 부모 기준 회전
+      bone.quaternion.slerp(_q3, w);
+      bone.updateMatrixWorld(true);
+    }
+
+    // 매 프레임: 동작 클립을 속도·방향에 맞춰 섞고, 특수 동작이면 기본 인형 관절 방향에 맞춘다.
+    function driveSkinned(fig, dt) {
+      const s = fig.sk, p = fig.p;
+      const on = game.useSkinned !== false;
+      s.model.visible = on;
+      if (fig.number) fig.number.visible = !on && p.team !== "ref";
+      if (!on) return;
+      s.model.position.copy(fig.root.position); // 점프·오버헤드킥 높이 포함
+      s.model.rotation.set(0, fig.root.rotation.y, 0);
+      // 몸 기준 이동 방향: 앞으로 달리기·뒷걸음·옆걸음
+      const h = p.heading, speed = p.moving || 0;
+      const along = (p.vx * Math.cos(h) + p.vy * Math.sin(h)) || 0;
+      const side = (-p.vx * Math.sin(h) + p.vy * Math.cos(h)) || 0;
+      const move = Math.min(1, speed / 0.6);
+      const walkW = move * Math.max(0, 1 - Math.max(0, speed - 1.8) / 1.6);
+      const runW = move - walkW;
+      const total = Math.abs(along) + Math.abs(side) + 1e-6;
+      const fwdShare = Math.max(0, along) / total, backShare = Math.max(0, -along) / total, sideShare = Math.abs(side) / total;
+      const A = s.actions;
+      A.idle.setEffectiveWeight(1 - move);
+      A.walk.setEffectiveWeight(walkW * (fwdShare + sideShare * 0.5 + backShare * 0.3));
+      A.run.setEffectiveWeight(runW * fwdShare);
+      A.back.setEffectiveWeight(runW * backShare + walkW * backShare * 0.7);
+      A.left.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side > 0 ? 1 : 0));
+      A.right.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side < 0 ? 1 : 0));
+      // 클립 재생 속도를 실제 속도에 맞춰 발이 미끄러지지 않게 한다.
+      A.walk.timeScale = Math.min(1.7, Math.max(0.5, speed / 1.5));
+      const runScale = Math.min(1.6, Math.max(0.65, speed / 6.2));
+      A.run.timeScale = A.back.timeScale = A.left.timeScale = A.right.timeScale = runScale;
+      // 믹서는 값이 바뀐 뼈만 다시 쓰므로(일시정지 중이면 아무것도 안 씀), 지난 프레임에 덧입힌 자세를
+      // 클립 자세로 먼저 되돌려야 덧입히기가 쌓이지 않는다.
+      for (const r of s.posed) { r.b.position.copy(r.p); r.b.quaternion.copy(r.q); }
+      s.mixer.update(dt);
+      for (const r of s.posed) { r.p.copy(r.b.position); r.q.copy(r.b.quaternion); }
+      s.model.updateMatrixWorld(true);
+
+      const wLeg = fig.wLeg || 0, wArm = fig.wArm || 0, wSpine = fig.wSpine || 0;
+      if (wLeg + wArm + wSpine <= 0.001) return;
+      // 몸통: 기본 인형 몸 관절의 위 방향과 높이를 따른다 (웅크리기·슬라이딩·다이빙).
+      if (wSpine > 0 || wLeg > 0) {
+        const w = Math.max(wSpine, wLeg * 0.8);
+        fig.body.getWorldPosition(_v2);
+        const rest = _v1.set(fig.root.position.x, fig.root.position.y + 0.887, fig.root.position.z);
+        const drop = _v3.subVectors(_v2, rest).multiplyScalar(w);
+        const bw = s.bones.body.getWorldPosition(_w[0]).add(drop);
+        s.bones.body.position.copy(s.bones.body.parent.worldToLocal(bw));
+        s.bones.body.updateMatrixWorld(true);
+      }
+      if (wSpine > 0) {
+        const up = fig.body.localToWorld(_v2.set(0, 0.5, 0)).sub(fig.body.getWorldPosition(_v3));
+        for (const sp of s.bones.spine) aimBone(sp, up, wSpine * 0.6);
+      }
+      const [jA, jB, jC, dirV, shinOld, shinNew, tip, cur] = _w;
+      for (const limb of fig.limbs) {
+        const sgn = limb.sign;
+        if (wLeg > 0) {
+          limb.hip.getWorldPosition(jA);
+          limb.knee.getWorldPosition(jB);
+          limb.knee.localToWorld(jC.set(0, -0.4, 0)); // 발목
+          const foot = s.bones.foot[sgn], low = s.bones.lowLeg[sgn];
+          foot.getWorldPosition(shinOld).sub(low.getWorldPosition(tip));
+          aimBone(s.bones.upLeg[sgn], dirV.subVectors(jB, jA), wLeg);
+          aimBone(low, dirV.subVectors(jC, jB), wLeg);
+          // 발은 다리 사슬 밖(Root)에 붙어 있으므로 정강이 끝으로 옮기고, 정강이가 돈 만큼 같이 돌린다.
+          shinNew.copy(UP).applyQuaternion(low.getWorldQuaternion(_q1));
+          low.getWorldPosition(tip).addScaledVector(shinNew, s.shinLen[sgn]);
+          foot.getWorldPosition(cur).lerp(tip, wLeg);
+          foot.position.copy(foot.parent.worldToLocal(cur));
+          _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
+          foot.parent.getWorldQuaternion(_q1).invert().multiply(_q2);
+          foot.quaternion.slerp(_q1, wLeg);
+          foot.updateMatrixWorld(true);
+        }
+        if (wArm > 0) {
+          limb.arm.getWorldPosition(jA);
+          limb.elbow.getWorldPosition(jB);
+          limb.elbow.localToWorld(jC.set(0, -0.25, 0)); // 손
+          aimBone(s.bones.upArm[sgn], dirV.subVectors(jB, jA), wArm);
+          aimBone(s.bones.lowArm[sgn], dirV.subVectors(jC, jB), wArm);
+        }
+      }
+    }
+    loadSkinned();
+
     function render() {
       const b = game.ball;
       const first = lastTime < 0;
       const elapsed = first ? 1 : Math.min(0.12, game.time - lastTime);
       lastTime = game.time;
       const dead = game.state === "dead" ? game.dead : null;
+      const frozen = game.paused || game.state === "finished" || game.state === "halftime";
+      const animDt = frozen ? 0 : elapsed * (game.speed || 1) * (game.state === "replay" ? 0.55 : 1);
       for (const fig of figures) {
         const { p, root, body, neck, limbs } = fig;
         // 점프: 0.6초 동안 jumpTop 높이까지 뛰었다 내려온다.
@@ -867,10 +1114,16 @@
           arm.rotation.z = armZ;
           elbow.rotation.x = elbowX;
         }
+        // 실사 모형에 섞을 비율: 클립에 없는 동작일수록 기본 인형의 관절 자세를 따른다.
+        fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slide, dive, jp, fallen, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
+        fig.wArm = Math.min(1, Math.max(dive, jp, fallen, fig.cheer, holding, hips, fig.overhead, bc, fig.shield, slide, fig.ready, kicking * 0.8, windingUp * 0.8));
+        fig.wSpine = Math.min(1, Math.max(slide, dive, fallen, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch));
         root.updateMatrixWorld(true);
+        if (fig.sk) driveSkinned(fig, animDt);
       }
+      const realOn = game.useSkinned !== false;
       for(const {batch,entries} of batches){
-        entries.forEach(({node},i)=>batch.setMatrixAt(i,node.matrixWorld));
+        entries.forEach(({node,owner},i)=>batch.setMatrixAt(i, realOn && owner?.__skinned ? zeroMatrix : node.matrixWorld));
         batch.instanceMatrix.needsUpdate=true;
       }
       const deltaX = b.x - ball.position.x, deltaZ = -b.y - ball.position.z;
@@ -892,7 +1145,8 @@
       blobs.instanceMatrix.needsUpdate = true;
 
       const c = game.controlled;
-      indicator.visible = !!c && game.state !== "finished";
+      const broadcast = game.state === "intro" || game.state === "replay"; // 소개·리플레이 화면에는 조작 표시를 숨긴다
+      indicator.visible = !!c && game.state !== "finished" && !broadcast;
       if (indicator.visible) {
         // 선수를 바꾸면 링이 이전 선수에게서 새 선수로 0.18초 동안 미끄러져 간다.
         if (c !== ringOwner) {
@@ -908,7 +1162,7 @@
       }
       const pass = !b.owner && b.passFrom?.team === "home" ? b.passTarget?.player : null;
       const mate = game.passPreview || pass;
-      receiver.visible = !!mate && mate !== c;
+      receiver.visible = !!mate && mate !== c && !broadcast;
       if (receiver.visible) {
         receiver.position.set(mate.x, 0.03, -mate.y);
         receiver.scale.setScalar(0.85 + Math.sin(game.time * 9) * 0.08);
@@ -932,7 +1186,7 @@
         return { x: (projected.x + 1) / 2 * viewW, y: (1 - projected.y) / 2 * viewH, visible: Math.abs(projected.z) < 1 };
       },
       resize(w,h){ viewW=w; viewH=h; renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.65)); renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); },
-      dispose(){ for(const {batch} of batches) batch.dispose(); blobs.dispose(); resources.forEach(r=>r.dispose()); renderer.dispose(); renderer.forceContextLoss(); }
+      dispose(){ disposed = true; for(const {batch} of batches) batch.dispose(); blobs.dispose(); resources.forEach(r=>r.dispose()); renderer.dispose(); renderer.forceContextLoss(); }
     };
   }
   window.KickruStadium = {create};
