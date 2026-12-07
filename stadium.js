@@ -8,12 +8,19 @@
     const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFSoftShadowMap;
+    // 중계 화면 같은 색감: 밝은 곳은 부드럽게 눌러 주고 잔디 채도는 살린다.
+    renderer.toneMapping = T.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.18;
     const scene = new T.Scene();
     scene.background = new T.Color(0xbacbd6);
-    scene.fog = new T.FogExp2(0xb2c4cd, 0.0033);
+    scene.fog = new T.FogExp2(0xb2c4cd, 0.0028);
     const camera = new T.PerspectiveCamera(39, 1, 0.2, 310);
-    scene.add(new T.HemisphereLight(0xfff6ea, 0x778b77, 1.7));
-    const sun = new T.DirectionalLight(0xffe5bd, 2.3);
+    scene.add(new T.HemisphereLight(0xfff6ea, 0x6f8a6a, 1.55));
+    // 반대편에서 비추는 약한 역광이 선수 윤곽을 살린다.
+    const rim = new T.DirectionalLight(0xcfe3ff, 0.75);
+    rim.position.set(40, 30, -45);
+    scene.add(rim);
+    const sun = new T.DirectionalLight(0xffe5bd, 2.6);
     sun.position.set(-36, 57, 29);
     sun.castShadow = true;
     Object.assign(sun.shadow.camera, { left: -72, right: 72, top: 60, bottom: -60, far: 160 });
@@ -50,23 +57,44 @@
     // Paint in pitch coordinates so the touchlines, nets and simulation agree.
     const turf = texture(3072, 2048, (ctx, w, h) => {
       const pixels = ctx.createImageData(w, h);
+      // 세로 줄무늬 + 약한 가로 잔디 깎기 무늬, 골문 앞·센터의 닳은 자국을 함께 칠한다.
+      const wear = (mx, my, cx, cy, rx, ry) => Math.exp(-(((mx - cx) / rx) ** 2 + ((my - cy) / ry) ** 2));
+      // 픽셀이 630만 개라 열마다 같은 값(줄무늬·열 좌표)은 미리 계산해 둔다.
+      const colX = new Float32Array(w), colStripe = new Float32Array(w);
+      for (let x = 0; x < w; x++) {
+        colX[x] = x / w * 120 - 60;
+        colStripe[x] = Math.floor((colX[x] + 52.5) / 5.25) % 2 === 0 ? 1.06 : 0.94;
+      }
       for (let y = 0; y < h; y++) {
+        const my = y / h * 80 - 40;
+        const cross = Math.floor((my + 34) / 6.8) % 2 === 0 ? 1.018 : 0.982;
+        const wave = Math.sin(my * 0.17) * 2;
+        const nearGoalRow = Math.abs(my) < 11, nearSpotRow = Math.abs(my) < 6;
         for (let x = 0; x < w; x++) {
-          const stripe = Math.floor((x / w * 120 - 7.5) / 5.25) % 2 === 0 ? 1.055 : 0.945;
-          const grain = stripe + (Math.random() - 0.5) * 0.21 + Math.sin(y * 0.14 + Math.sin(x * 0.01)) * 0.018;
+          const mx = colX[x];
+          const patch = Math.sin(mx * 0.21 + wave) * 0.03;
+          const grain = colStripe[x] * cross + patch + (Math.random() - 0.5) * 0.13;
+          // 닳은 자국은 골문 앞과 센터 근처에서만 계산한다.
+          let worn = 0;
+          if (nearGoalRow && Math.abs(mx) > 40) {
+            const s = Math.sign(mx);
+            worn = Math.min(0.4, wear(mx, my, s * 49.5, 0, 4, 4.5) + wear(mx, my, s * 50.5, 0, 1.6, 3.6) * 0.6);
+          } else if (nearSpotRow && Math.abs(mx) < 6) {
+            worn = wear(mx, my, 0, 0, 2.5, 2.5) * 0.12;
+          }
           const i = (y * w + x) * 4;
-          pixels.data[i] = 66 * grain;
-          pixels.data[i+1] = 112 * grain;
-          pixels.data[i+2] = 48 * grain;
+          pixels.data[i] = (62 + worn * 36) * grain;
+          pixels.data[i+1] = (114 - worn * 20) * grain;
+          pixels.data[i+2] = (44 + worn * 14) * grain;
           pixels.data[i+3] = 255;
         }
       }
       ctx.putImageData(pixels, 0, 0);
       ctx.translate(w / 2, h / 2);
       ctx.scale(w / 120, h / 80);
-      ctx.strokeStyle = "#e6e9d7";
+      ctx.strokeStyle = "#f1f3e6";
       ctx.fillStyle = ctx.strokeStyle;
-      ctx.lineWidth = 0.16;
+      ctx.lineWidth = 0.14;
       ctx.strokeRect(-52.5, -34, 105, 68);
       function arc(x,y,r,start,end) {
         ctx.beginPath(); ctx.arc(x,y,r,start,end); ctx.stroke();
@@ -108,14 +136,15 @@
     const tiers = basic({map:crowdMap, color:0xd2d9db,side:T.DoubleSide});
     const ads = basic({map:boards});
     const lamp = basic({color:0xfff9d8});
+    const stands = [];
     for (let side=0;side<4;side++) {
       const end = side % 2 === 1;
       const length = end ? 83 : 125;
       const edge = end ? 58 : 39;
       const group = new T.Group();
       group.rotation.y=side*Math.PI/2;
-      group.visible = side !== 2; // Camera always shoots from the near stand.
       scene.add(group);
+      stands.push(group);
       mesh(box,steel,0,1,-edge-1,length,2,2,group);
       for(let i=0;i<4;i++) mesh(plane,ads, length*((i+0.5)/4-0.5),0.72,-edge+0.1,length/4,1.35,1,group);
       for(const [level,rise,depth] of [[1.7,8,10],[11,9,10]]) {
@@ -132,6 +161,7 @@
     }
 
     const white = paint(0xe8eae4);
+    const nets = [];
     for (const dir of [-1,1]) {
       const x = dir*52.5, back = x+dir*1.85;
       for(const z of [-3.66,3.66]) {
@@ -157,7 +187,9 @@
       }
       const net=own(new T.BufferGeometry());
       net.setAttribute("position",new T.Float32BufferAttribute(vertices,3));
-      scene.add(new T.LineSegments(net,own(new T.LineBasicMaterial({color:0xe8eee6,transparent:true,opacity:0.45}))));
+      net.attributes.position.setUsage(T.DynamicDrawUsage);
+      scene.add(new T.LineSegments(net,own(new T.LineBasicMaterial({color:0xe8eee6,transparent:true,opacity:0.5}))));
+      nets.push({ dir, geometry: net, base: Float32Array.from(vertices), moved: false });
     }
 
     // A shared articulated rig. Instance each shape across both teams to bound draw calls.
@@ -243,17 +275,150 @@
         }
       }
     });
-    const ballMat=paint(0xffffff); ballMat.map=leather;
+    const ballMat=paint(0xffffff); ballMat.map=leather; ballMat.roughness=0.45;
     const ball=mesh(sphere,ballMat,0,.14,0,.145,.145,.145); ball.castShadow=true;
-    const marker=mesh(own(new T.ConeGeometry(.14,.23,4)),basic({color:0x83ffe6}),0,2,0,1,1,1);
-    marker.rotation.z=Math.PI;
+
+    // 바닥에 눕힌 판. 접지 그림자·표시 링이 모두 이것을 쓴다.
+    const flat = own(new T.PlaneGeometry(1,1)); flat.rotateX(-Math.PI/2);
+    const decal = (opts) => basic({ transparent:true, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-2, side:T.DoubleSide, ...opts });
+
+    // 발밑 접지 그림자: 그림자 지도만으로는 떠 보이는 선수와 공을 땅에 붙여 준다.
+    const blobMap = texture(64,64,(c,w,h)=>{
+      const g=c.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2);
+      g.addColorStop(0,"rgba(0,0,0,0.5)"); g.addColorStop(0.55,"rgba(0,0,0,0.2)"); g.addColorStop(1,"rgba(0,0,0,0)");
+      c.fillStyle=g; c.fillRect(0,0,w,h);
+    });
+    const blobs = new T.InstancedMesh(flat, decal({map:blobMap}), figures.length+1);
+    blobs.frustumCulled=false;
+    scene.add(blobs);
+    const blobMatrix = new T.Matrix4(), blobPos = new T.Vector3(), blobScale = new T.Vector3(), upright = new T.Quaternion();
+
+    // 조작 중인 선수: 발밑 링 + 진행 방향 화살표 (FIFA식 표시)
+    const ringGeo = own(new T.RingGeometry(0.56,0.7,48)); ringGeo.rotateX(-Math.PI/2);
+    const arrow = new T.Shape();
+    arrow.moveTo(1.14,0); arrow.lineTo(0.8,0.26); arrow.lineTo(0.86,0); arrow.lineTo(0.8,-0.26); arrow.closePath();
+    const arrowGeo = own(new T.ShapeGeometry(arrow)); arrowGeo.rotateX(-Math.PI/2);
+    const indicatorMat = decal({color:0xffe14d, opacity:0.95});
+    const indicator = new T.Group();
+    indicator.add(new T.Mesh(ringGeo,indicatorMat), new T.Mesh(arrowGeo,indicatorMat));
+    scene.add(indicator);
+    // 패스 받을 동료와 높이 뜬 공이 떨어질 자리
+    const receiver = new T.Mesh(ringGeo, decal({color:0x5eead4, opacity:0.9}));
+    const landingGeo = own(new T.RingGeometry(0.22,0.4,32)); landingGeo.rotateX(-Math.PI/2);
+    const landing = new T.Mesh(landingGeo, decal({color:0xfb923c, opacity:0.85}));
+    scene.add(receiver, landing);
+
+    // 강한 슛·롱패스의 공 궤적 (빛 띠)
+    const TRAIL = 16;
+    const trailPos = new Float32Array(TRAIL*6), trailCol = new Float32Array(TRAIL*6);
+    for (let i=0;i<TRAIL;i++) {
+      const f = (i/(TRAIL-1))**1.6*0.8;
+      trailCol.set([f,f,f*0.92,f,f,f*0.92], i*6);
+    }
+    const trailGeo = own(new T.BufferGeometry());
+    trailGeo.setAttribute("position", new T.BufferAttribute(trailPos,3).setUsage(T.DynamicDrawUsage));
+    trailGeo.setAttribute("color", new T.BufferAttribute(trailCol,3));
+    const strip = [];
+    for (let i=0;i<TRAIL-1;i++) strip.push(i*2,i*2+1,i*2+2, i*2+1,i*2+3,i*2+2);
+    trailGeo.setIndex(strip);
+    const trail = new T.Mesh(trailGeo, own(new T.MeshBasicMaterial({ vertexColors:true, transparent:true, blending:T.AdditiveBlending, depthWrite:false, side:T.DoubleSide })));
+    trail.frustumCulled = false;
+    scene.add(trail);
+    const history = [];
+
+    function updateTrail(b) {
+      const speed = Math.hypot(b.vx, b.vy);
+      const last = history[history.length-1];
+      if (!b.owner && speed > 11 && game.state !== "finished") {
+        if (!last || Math.hypot(last.x-b.x, last.z+b.y, last.y-b.z) > 0.05) history.push({ x:b.x, y:Math.max(0.145,b.z), z:-b.y, t:game.time });
+        if (history.length > TRAIL) history.shift();
+      }
+      // 프레임 수가 아니라 시간으로 지워서 화면이 느린 PC에서도 꼬리가 남지 않는다.
+      while (history.length && game.time - history[0].t > 0.3) history.shift();
+      trail.visible = history.length > 1;
+      if (!trail.visible) return;
+      for (let i=0;i<TRAIL;i++) {
+        const h = history[Math.max(0, history.length-TRAIL+i)];
+        const w = 0.075*i/(TRAIL-1);
+        trailPos.set([h.x,h.y+w,h.z, h.x,h.y-w,h.z], i*6);
+      }
+      trailGeo.attributes.position.needsUpdate = true;
+    }
+
+    // 골이 들어가면 맞은 자리부터 골망이 뒤로 불룩 밀렸다 돌아온다.
+    function rippleNets() {
+      const hit = game.netHit;
+      const age = hit ? game.time - hit.t : Infinity;
+      for (const n of nets) {
+        const attr = n.geometry.attributes.position;
+        if (!hit || hit.side !== n.dir || age > 1.8) {
+          if (n.moved) { attr.array.set(n.base); attr.needsUpdate = true; n.moved = false; }
+          continue;
+        }
+        const line = n.dir*52.5, hz = -hit.y, hh = Math.min(2.2, Math.max(0.3, hit.z));
+        const amp = 0.65*Math.exp(-age*2.4)*Math.cos(age*12);
+        const pos = attr.array, base = n.base;
+        for (let i=0;i<base.length;i+=3) {
+          const depth = Math.abs(base[i]-line)/1.85;
+          const w = Math.exp(-((base[i+1]-hh)**2 + (base[i+2]-hz)**2)/1.4)*depth;
+          pos[i] = base[i] + n.dir*amp*w;
+        }
+        attr.needsUpdate = true;
+        n.moved = true;
+      }
+    }
+
     const target = new T.Vector3(), desiredTarget = new T.Vector3();
+    const eye = new T.Vector3(), desiredEye = new T.Vector3();
     const rollAxis = new T.Vector3(), rollRotation = new T.Quaternion();
+    const projected = new T.Vector3();
+    let viewW = 1, viewH = 1;
     let lastTime = -1;
+
+    // 시점별 카메라. 근접·중계는 터치라인 쪽 높은 곳, 선수 뒤는 공격 방향(+x)을 바라본다.
+    function aimCamera(elapsed, first) {
+      const b = game.ball, c = game.controlled;
+      const narrow = Math.max(1, 1.15/camera.aspect);
+      // 골이 들어가면 1초 동안은 출렁이는 골망을 보여 주고, 그다음 득점자를 가까이 잡는다 (자책골은 제외).
+      const d = game.state === "dead" ? game.dead : null;
+      const scorer = d?.type === "goal" && !d.ownGoal && d.duration - d.timer > 1 ? d.scorer : null;
+      const view = scorer ? "goal" : game.cameraView;
+      let fov = 39;
+      if (view === "goal") {
+        desiredTarget.set(scorer.x, 1.1, -scorer.y);
+        desiredEye.set(scorer.x*0.96, 4.6*narrow, -scorer.y+11*narrow);
+        fov = 34;
+      } else if (view === "pro") {
+        const y = c.y*0.8 + b.y*0.2;
+        desiredTarget.set(Math.min(c.x+9, 56), 1.2, -y);
+        desiredEye.set(Math.max(c.x-10.5, -49), 5.6, -(c.y*0.9 + b.y*0.1));
+        fov = 54;
+      } else {
+        const close = view === "close";
+        const follow = game.mode === "player" && close ? .72 : .16;
+        // 공이 굴러가는 쪽을 조금 더 비춘다.
+        const lead = Math.max(-5, Math.min(5, b.vx*0.22));
+        const cx = b.x*(1-follow) + c.x*follow + lead, cy = b.y*(1-follow) + c.y*follow;
+        desiredTarget.set(cx, 0.8, -cy);
+        desiredEye.set(cx*.93, (close ? 9.5 : 16.5)*narrow, -cy + (close ? 18.5 : 30)*narrow);
+      }
+      const k = first ? 1 : 1 - Math.exp(-5*elapsed);
+      target.lerp(desiredTarget, k);
+      eye.lerp(desiredEye, first ? 1 : 1 - Math.exp(-4*elapsed));
+      if (Math.abs(camera.fov - fov) > 0.05) {
+        camera.fov += (fov - camera.fov)*(first ? 1 : 1 - Math.exp(-4*elapsed));
+        camera.updateProjectionMatrix();
+      }
+      camera.position.copy(eye);
+      camera.lookAt(target);
+      // 카메라가 가까운 쪽 관중석 뒤에 있을 때만 그 관중석을 숨긴다.
+      stands[2].visible = view === "pro";
+    }
+
     function render() {
       const b = game.ball;
-      const elapsed = lastTime < 0 ? 1 : Math.min(0.12, game.time - lastTime);
-      const smooth = lastTime < 0 ? 1 : 1 - Math.exp(-5 * elapsed);
+      const first = lastTime < 0;
+      const elapsed = first ? 1 : Math.min(0.12, game.time - lastTime);
       lastTime = game.time;
       for (const { p, root, body, limbs } of figures) {
         root.position.set(p.x, 0, -p.y);
@@ -291,7 +456,6 @@
         entries.forEach(({node},i)=>batch.setMatrixAt(i,node.matrixWorld));
         batch.instanceMatrix.needsUpdate=true;
       }
-      marker.position.set(game.controlled.x,2.03,-game.controlled.y);
       const deltaX = b.x - ball.position.x, deltaZ = -b.y - ball.position.z;
       const distance = Math.hypot(deltaX, deltaZ);
       if (distance > 0.001 && distance < 4) {
@@ -300,19 +464,49 @@
         ball.quaternion.premultiply(rollRotation);
       }
       ball.position.set(b.x, Math.max(0.145, b.z), -b.y);
-      const close=game.cameraView==="close";
-      const c=game.controlled, follow=game.mode==="player" && close ? .72 : .16;
-      const cx=b.x*(1-follow)+c.x*follow, cz=-(b.y*(1-follow)+c.y*follow);
-      target.lerp(desiredTarget.set(cx,0.8,cz),smooth);
-      const narrow=Math.max(1,1.15/camera.aspect);
-      camera.position.set(target.x*.93,close?8.5*narrow:15*narrow,target.z+(close?17:29)*narrow);
-      camera.lookAt(target);
+
+      figures.forEach(({p}, i) => {
+        blobMatrix.compose(blobPos.set(p.x, 0.02, -p.y), upright, blobScale.set(1.2, 1, 1.2));
+        blobs.setMatrixAt(i, blobMatrix);
+      });
+      const ballBlob = 0.42 + Math.max(0, b.z - 0.11) * 0.08;
+      blobMatrix.compose(blobPos.set(b.x, 0.021, -b.y), upright, blobScale.set(ballBlob, 1, ballBlob));
+      blobs.setMatrixAt(figures.length, blobMatrix);
+      blobs.instanceMatrix.needsUpdate = true;
+
+      const c = game.controlled;
+      indicator.visible = !!c && game.state !== "finished";
+      if (indicator.visible) {
+        indicator.position.set(c.x, 0.03, -c.y);
+        indicator.rotation.y = c.heading;
+        indicator.scale.setScalar(1 + Math.sin(game.time * 6) * 0.05);
+      }
+      const pass = !b.owner && b.passFrom?.team === "home" ? b.passTarget?.player : null;
+      const mate = game.passPreview || pass;
+      receiver.visible = !!mate && mate !== c;
+      if (receiver.visible) {
+        receiver.position.set(mate.x, 0.03, -mate.y);
+        receiver.scale.setScalar(0.85 + Math.sin(game.time * 9) * 0.08);
+      }
+      landing.visible = !b.owner && b.z > 1 && game.state === "play";
+      if (landing.visible) {
+        const t = (b.vz + Math.sqrt(Math.max(0, b.vz * b.vz + 2 * 9.81 * (b.z - 0.11)))) / 9.81;
+        landing.position.set(b.x + b.vx * t, 0.035, -(b.y + b.vy * t));
+      }
+      updateTrail(b);
+      rippleNets();
+      aimCamera(elapsed, first);
       renderer.render(scene,camera);
     }
     return {
       render,
-      resize(w,h){ renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.65)); renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); },
-      dispose(){ for(const {batch} of batches) batch.dispose(); resources.forEach(r=>r.dispose()); renderer.dispose(); renderer.forceContextLoss(); }
+      // 경기장 좌표(미터)를 화면 픽셀 좌표로 바꾼다. 머리 위 이름표 위치에 쓴다.
+      project(x, y, z) {
+        projected.set(x, z, -y).project(camera);
+        return { x: (projected.x + 1) / 2 * viewW, y: (1 - projected.y) / 2 * viewH, visible: Math.abs(projected.z) < 1 };
+      },
+      resize(w,h){ viewW=w; viewH=h; renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.65)); renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); },
+      dispose(){ for(const {batch} of batches) batch.dispose(); blobs.dispose(); resources.forEach(r=>r.dispose()); renderer.dispose(); renderer.forceContextLoss(); }
     };
   }
   window.KickruStadium = {create};

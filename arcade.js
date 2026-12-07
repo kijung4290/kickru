@@ -14,12 +14,42 @@
   const MATCH_SECONDS = 150;    // 90분 = 실시간 150초
   const GRAVITY = 9.81;
   const BALL_ROLL_DECEL = 4.5;
-  const MATCH_KEYS = new Set(["arrowleft", "arrowright", "arrowup", "arrowdown", "s", "d", "a", "w", "e", "q", "c", "z", "p", "escape"]);
-  const CONTROLS = `
-    <b>방향키</b> 이동 · <b>E</b> 질주 · <b>C</b> 볼 보호/견제<br>
-    <b>공격</b> S 짧은 패스/요청 · W 스루 패스 · A 로빙/크로스 · D 슛 · Z+D 감아차기<br>
-    <b>수비</b> S 선수 변경 · D 스탠딩 태클 · A 슬라이딩 · Q 협력 수비
-  `;
+  // 키는 물리 키(e.code)로 읽는다. 한글 입력 상태에서도 S가 "ㄴ"으로 바뀌지 않는다.
+  const LAYOUTS = {
+    fc: {
+      name: "FC 온라인 (방향키)",
+      keys: {
+        ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down",
+        KeyS: "pass", KeyW: "through", KeyA: "lob", KeyD: "shoot",
+        KeyE: "sprint", KeyC: "protect", KeyQ: "mod", KeyZ: "finesse",
+      },
+      help: `
+        <b>방향키</b> 이동 · <b>E</b> 질주 · <b>C</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
+        <b>공격</b> S 패스 · W 스루 · A 로빙/크로스 (길게 누를수록 멀리) · D 슛 (길게 = 강하게)<br>
+        Z+D 감아차기 · Q+D 칩슛 · Q+W 로빙 스루 · 슛 모으는 중 S 페이크<br>
+        <b>수비</b> S 선수 변경 · D 태클 (길게 = 압박) · A 슬라이딩 · Q 협력 수비
+      `,
+    },
+    wasd: {
+      name: "WASD + 오른손",
+      keys: {
+        KeyA: "left", KeyD: "right", KeyW: "up", KeyS: "down",
+        ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down",
+        KeyJ: "pass", KeyL: "through", KeyI: "lob", KeyK: "shoot",
+        ShiftLeft: "sprint", ShiftRight: "sprint", Space: "protect", KeyO: "mod", KeyU: "finesse",
+      },
+      help: `
+        <b>WASD</b> 이동 · <b>Shift</b> 질주 · <b>Space</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
+        <b>공격</b> J 패스 · L 스루 · I 로빙/크로스 (길게 누를수록 멀리) · K 슛 (길게 = 강하게)<br>
+        U+K 감아차기 · O+K 칩슛 · O+L 로빙 스루 · 슛 모으는 중 J 페이크<br>
+        <b>수비</b> J 선수 변경 · K 태클 (길게 = 압박) · I 슬라이딩 · O 협력 수비
+      `,
+    },
+  };
+  const COMMON_KEYS = { Escape: "pause", KeyP: "pause", KeyV: "camera" };
+  const LAYOUT_STORE = "kickru-arcade-layout";
+  const CAMERA_VIEWS = [["close", "근접"], ["wide", "중계"], ["pro", "선수 뒤"]];
+  const PASS_ACTIONS = ["pass", "through", "lob"];
   const TAU = Math.PI * 2;
 
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -70,9 +100,34 @@
   let stadium = null;
   let rafId = null;
   let lastTs = 0;
-  const keys = Object.create(null);
+  const pressed = new Set(); // 지금 눌린 물리 키(e.code)
   const touchInput = { x: 0, y: 0, active: false };
   let fabTimer = null;
+  let layoutId = loadLayout();
+
+  function loadLayout() {
+    try {
+      const saved = localStorage.getItem(LAYOUT_STORE);
+      if (LAYOUTS[saved]) return saved;
+    } catch (e) {}
+    return "fc";
+  }
+
+  function actionOf(code) {
+    return LAYOUTS[layoutId].keys[code] || COMMON_KEYS[code] || null;
+  }
+
+  function held(action) {
+    for (const code of pressed) if (actionOf(code) === action) return true;
+    return false;
+  }
+
+  // 2D 화면(WebGL 없음)은 시점이 하나뿐이라 V 안내를 뺀다.
+  const controlsHelp = () => {
+    const help = LAYOUTS[layoutId].help;
+    return game && !stadium ? help.replace(" · <b>V</b> 시점 바꾸기", "") : help;
+  };
+  const hintHtml = () => `${controlsHelp()} · <b>Esc</b> 일시정지 (조작 방식 바꾸기)`;
 
   const shorten = (s, n) => (String(s || "").length > n ? String(s).slice(0, n - 1) + "…" : String(s || ""));
 
@@ -238,7 +293,12 @@
       charging: false,
       chargeStart: 0,
       charge: 0,
-      cam: { x: 0, y: -95, z: 34, lx: 0, ly: 2.5, lz: 1.4 },
+      passCharge: null,   // { key, type, start, power } 패스 키를 누르고 있는 동안
+      passPreview: null,  // 지금 놓으면 받을 동료
+      nextPreview: 0,
+      viewForward: { x: 0, y: 1 }, // 화면 위쪽이 가리키는 경기장 방향
+      netHit: null,       // 골망 출렁임 { side, y, z, t }
+      cam:{ x: 0, y: -95, z: 34, lx: 0, ly: 2.5, lz: 1.4 },
       banner: { text: "", sub: "", until: 0 },
       result: null,
       applied: false,
@@ -274,7 +334,9 @@
     ball.trail = [];
     ball.passFrom = ball.passTarget = null;
     ball.spin = 0;
+    ball.chip = false;
     g.charging = false;
+    g.passCharge = g.passPreview = null;
     g.manualSwitch = false;
     for (const p of g.players) {
       const a = anchorOf(p, ball);
@@ -340,6 +402,11 @@
 
         <div class="arc-banner" id="arc-banner"><strong></strong><span></span></div>
 
+        <div class="arc-tag" id="arc-tag" hidden>
+          <b id="arc-tag-name"></b>
+          <span class="arc-tag-gauge"><i id="arc-tag-fill"></i></span>
+        </div>
+
         <div class="arc-hud">
           <div class="arc-hud-left">
             <div class="arc-focus">
@@ -358,7 +425,7 @@
         </div>
 
         <div class="arc-hint" id="arc-hint">
-          ${CONTROLS} <b>Esc</b> 일시정지
+          ${hintHtml()}
         </div>
 
         <div class="arc-touch" id="arc-touch">
@@ -399,6 +466,10 @@
       panel: overlay.querySelector("#arc-panel"),
       speedBtn: overlay.querySelector("#arc-speed"),
       pauseBtn: overlay.querySelector("#arc-pause"),
+      cameraBtn: overlay.querySelector("#arc-camera"),
+      tag: overlay.querySelector("#arc-tag"),
+      tagName: overlay.querySelector("#arc-tag-name"),
+      tagFill: overlay.querySelector("#arc-tag-fill"),
     };
 
     dom.nameMy.textContent = game.myName;
@@ -416,13 +487,14 @@
 
     ctx = dom.canvas.getContext("2d");
     const surface = overlay.querySelector("#arc-stadium");
-    const cameraButton = overlay.querySelector("#arc-camera");
     const useCanvas = () => {
       stadium?.dispose();
       stadium = null;
       surface.hidden = true;
-      cameraButton.hidden = true;
+      dom.cameraBtn.hidden = true;
       dom.canvas.hidden = false;
+      setCameraView(game.mode === "player" ? "close" : "wide");
+      dom.hint.innerHTML = hintHtml();
     };
     try {
       stadium = window.KickruStadium.create(surface, game);
@@ -430,16 +502,13 @@
       surface.addEventListener("webglcontextlost", () => {
         if (dom?.overlay === overlay && stadium) useCanvas();
       }, { once: true });
-      const cameraLabel = () => game.cameraView === "close" ? "시점 · 근접" : "시점 · 중계";
-      cameraButton.textContent = cameraLabel();
-      cameraButton.onclick = () => {
-        game.cameraView = game.cameraView === "close" ? "wide" : "close";
-        cameraButton.textContent = cameraLabel();
-      };
+      setCameraView(game.cameraView);
+      dom.cameraBtn.onclick = cycleCamera;
     } catch (error) {
       console.warn("[kickru] 3D 경기장 초기화 실패", error);
       useCanvas();
     }
+    dom.hint.innerHTML = hintHtml(); // 3D 생성 성공 여부에 맞춰 V 안내를 다시 그린다.
     const tacticButton = overlay.querySelector("#arc-tactic");
     if (tacticButton) tacticButton.onclick = () => {
       if (game.state !== "play" || game.paused) return;
@@ -469,8 +538,24 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
+  function setCameraView(view) {
+    game.cameraView = view;
+    // 선수 뒤 시점은 화면 위쪽이 공격 방향(+x)이라 방향키도 그 기준으로 돌린다.
+    game.viewForward = view === "pro" ? { x: 1, y: 0 } : { x: 0, y: 1 };
+    const label = CAMERA_VIEWS.find(([id]) => id === view)?.[1] || "중계";
+    if (dom?.cameraBtn) dom.cameraBtn.textContent = `시점 · ${label}`;
+  }
+
+  function cycleCamera() {
+    if (!game || !stadium) return;
+    const i = CAMERA_VIEWS.findIndex(([id]) => id === game.cameraView);
+    setCameraView(CAMERA_VIEWS[(i + 1) % CAMERA_VIEWS.length][0]);
+  }
+
   /* ─────────────────────────── 입력 ─────────────────────────── */
   function bindDOMEvents() {
+    // 마우스로 누른 상단 버튼에 포커스가 남으면 Space(볼 보호)가 그 버튼을 다시 누른다.
+    dom.overlay.querySelectorAll(".arc-mini").forEach((btn) => btn.addEventListener("click", () => btn.blur()));
     dom.pauseBtn.addEventListener("click", () => togglePause());
     dom.speedBtn.addEventListener("click", () => {
       game.speed = game.speed === 1 ? 2 : 1;
@@ -524,62 +609,86 @@
       btn.addEventListener("pointerdown", (ev) => {
         ev.preventDefault();
         btn.setPointerCapture?.(ev.pointerId);
-        if (act === "shoot") startCharge();
-        else if (act === "pass") userPass();
-        else if (act === "tackle") doTackle(game.controlled, true);
+        if (act === "tackle") doTackle(game.controlled, true);
         else if (act === "switch") switchControlled();
+        else pressAction(act);
       });
-      if (act === "shoot") {
+      if (act === "shoot" || act === "pass") {
         btn.addEventListener("pointerup", (ev) => {
           ev.preventDefault();
-          releaseShot();
+          releaseAction(act);
         });
-        btn.addEventListener("pointercancel", () => { game.charging = false; });
+        btn.addEventListener("pointercancel", () => {
+          game.charging = false;
+          game.passCharge = null;
+        });
       }
     });
   }
 
-  function onKeyDown(e) {
-    if (!game || e.altKey || e.ctrlKey || e.metaKey) return;
-    const key = e.key.toLowerCase();
-    if (!MATCH_KEYS.has(key) || (game.state === "finished" && key !== "escape")) return;
-    if (game.paused && key !== "escape" && key !== "p") return;
-    e.preventDefault();
-    keys[key] = true;
-    if (e.repeat) return;
-
-    if (key === "escape" || key === "p") {
-      togglePause();
-      return;
-    }
-    if (game.state !== "play") return;
-    const owner = game.ball.owner;
+  // 키보드와 터치가 같은 동작 함수를 쓴다.
+  function pressAction(action) {
+    if (!game || game.state !== "play" || game.paused) return;
     const player = game.controlled;
-    if (key === "s") {
-      if (owner?.team === player.team) userPass();
-      else switchControlled();
-    } else if (key === "w") {
-      userPass("through");
-    } else if (key === "a") {
-      if (owner === player) userPass("lob");
-      else if (owner?.team !== player.team) doTackle(player, true);
-    } else if (key === "d") {
-      if (owner === player || (!owner && canShoot(player))) startCharge();
-      else if (owner?.team !== player.team) doTackle(player, false);
+    const owner = game.ball.owner;
+    const onBall = owner === player;
+    const mateHasBall = !!owner && owner.team === player.team && !onBall;
+
+    if (PASS_ACTIONS.includes(action)) {
+      // 슛을 모으는 중에 어떤 패스 키든 누르면 페이크. 모으던 슛은 취소된다.
+      if (onBall && game.charging) {
+        fakeShot(player);
+      } else if (onBall) {
+        const type = action === "pass" ? "short"
+          : action === "lob" ? "lob"
+          : held("mod") ? "lobthrough" : "through";
+        game.passCharge = { key: action, type, start: game.time, power: 0 };
+        game.nextPreview = 0;
+      } else if (mateHasBall) {
+        if (action !== "lob") userPass(action === "pass" ? "short" : "through");
+      } else if (action === "pass") {
+        switchControlled();
+      } else if (action === "lob") {
+        doTackle(player, true);
+      }
+    } else if (action === "shoot") {
+      if (onBall || (!owner && canShoot(player))) startCharge();
+      else if (!mateHasBall) doTackle(player, false);
     }
   }
 
+  function releaseAction(action) {
+    if (!game) return;
+    if (action === "shoot") releaseShot(held("finesse"), held("mod"));
+    else if (PASS_ACTIONS.includes(action)) releasePass(action);
+  }
+
+  function onKeyDown(e) {
+    if (!game || e.altKey || e.ctrlKey || e.metaKey) return;
+    const action = actionOf(e.code);
+    if (!action || game.state === "finished") return;
+    if (game.paused && action !== "pause") return;
+    e.preventDefault();
+    pressed.add(e.code);
+    if (e.repeat) return;
+    if (action === "pause") togglePause();
+    else if (action === "camera") cycleCamera();
+    else pressAction(action);
+  }
+
   function onKeyUp(e) {
-    const key = e.key.toLowerCase();
-    keys[key] = false;
-    if (key === "d") releaseShot(keys.z);
+    if (!pressed.delete(e.code)) return;
+    e.preventDefault(); // Space가 포커스된 버튼을 누르지 않게 막는다.
+    const action = actionOf(e.code);
+    if (action && !held(action)) releaseAction(action);
   }
 
   function onBlur() {
     if (!game || game.state === "finished") return;
-    for (const k of Object.keys(keys)) delete keys[k];
+    pressed.clear();
     touchInput.x = touchInput.y = 0;
     game.charging = false;
+    game.passCharge = null;
     if (!game.paused) togglePause();
   }
 
@@ -598,10 +707,10 @@
   function readMoveInput() {
     let x = 0;
     let y = 0;
-    if (keys.arrowleft) x -= 1;
-    if (keys.arrowright) x += 1;
-    if (keys.arrowup) y += 1;
-    if (keys.arrowdown) y -= 1;
+    if (held("left")) x -= 1;
+    if (held("right")) x += 1;
+    if (held("up")) y += 1;
+    if (held("down")) y -= 1;
     x += touchInput.x;
     y += touchInput.y;
     const m = Math.hypot(x, y);
@@ -609,11 +718,13 @@
       x /= m;
       y /= m;
     }
-    return { x, y };
+    // 화면 기준 입력을 경기장 좌표로 돌린다. 오른쪽 = 화면 위쪽을 시계 방향으로 90° 돌린 방향.
+    const f = game?.viewForward || { x: 0, y: 1 };
+    return { x: x * f.y + y * f.x, y: -x * f.x + y * f.y };
   }
 
   function isSprinting() {
-    return !!(keys.e || Math.hypot(touchInput.x, touchInput.y) > 0.9);
+    return held("sprint") || Math.hypot(touchInput.x, touchInput.y) > 0.9;
   }
 
   /* ─────────────────────────── 선수 액션 ─────────────────────────── */
@@ -643,20 +754,35 @@
     updateHUD(true);
   }
 
-  function pickPassTarget(p, type = "short", aim = { x: 0, y: 0 }) {
+  const isLobbed = (type) => type === "lob" || type === "lobthrough";
+  const isThrough = (type) => type === "through" || type === "lobthrough";
+
+  // power가 있으면(사용자가 키를 누른 길이) 그만큼 먼 동료를 고른다.
+  function idealPassLength(type, power) {
+    if (power == null) return type === "short" ? 11 : 27;
+    return type === "short" ? 7 + power * 22 : 16 + power * 32;
+  }
+
+  function pickPassTarget(p, type = "short", aim = { x: 0, y: 0 }, power = null) {
     let best = null;
     let bestScore = -Infinity;
     const forward = p.team === "home" ? 1 : -1;
+    const aimLength = Math.hypot(aim.x, aim.y);
+    const ideal = idealPassLength(type, power);
     for (const mate of game.players) {
       if (mate.team !== p.team || mate === p) continue;
       const dx = mate.x - p.x;
       const dy = mate.y - p.y;
       const d = Math.hypot(dx, dy);
-      if (d < 2 || d > (type === "lob" ? 58 : 46)) continue;
-      const forwardWeight = type === "through" ? 5 : 2;
-      let score = (dx / d) * forward * forwardWeight;
-      score += (dx * aim.x + dy * aim.y) / d * 9;
-      score -= Math.abs(d - (type === "short" ? 11 : 27)) * 0.09;
+      if (d < 2 || d > (isLobbed(type) ? 58 : 46)) continue;
+      const forwardWeight = isThrough(type) ? 5 : 2;
+      let score = (dx / d) * forward * (aimLength > 0.3 ? 0.6 : forwardWeight);
+      if (aimLength > 0.3) {
+        // 방향키를 누른 쪽의 동료에게 보낸다 (FIFA식 방향 패스).
+        const cos = (dx * aim.x + dy * aim.y) / (d * aimLength);
+        score += cos * 10 - (cos < 0.4 ? 8 : 0);
+      }
+      score -= Math.abs(d - ideal) * 0.09;
       if (mate.role === "ATT") score += 0.7;
       if (mate.role === "DEF") score -= 0.8;
       if (mate.isFocus) score += 3.2;
@@ -668,7 +794,7 @@
         const px = p.x + dx * t;
         const py = p.y + dy * t;
         const lane = dist(px, py, opp.x, opp.y);
-        if (lane < 2.4 && type !== "lob") score -= 1.6;
+        if (lane < 2.4 && !isLobbed(type)) score -= 1.6;
       }
       if (score > bestScore) {
         bestScore = score;
@@ -706,29 +832,106 @@
     b.vy = dy / length * speed;
     b.vz = lift;
     b.spin = spin;
+    b.chip = false;
   }
 
-  function doPass(p, type = "short", requestedTarget = null, aim) {
+  function doPass(p, type = "short", requestedTarget = null, aim, power = null) {
     const b = game.ball;
     if (b.owner !== p) return;
-    const mate = requestedTarget || pickPassTarget(p, type, aim);
+    const mate = requestedTarget || pickPassTarget(p, type, aim, power);
     const forward = p.team === "home" ? 1 : -1;
-    const lead = type === "through" ? 0.75 : 0.24;
-    const run = type === "through" ? forward * 5.5 : 0;
-    const tx = clamp(mate ? mate.x + mate.vx * lead + run : p.x + (aim?.x || forward) * 18, -51, 51);
-    const ty = clamp(mate ? mate.y + mate.vy * lead : p.y + (aim?.y || 0) * 18, -33, 33);
+    const ax = aim?.x || 0, ay = aim?.y || 0;
+    const lead = isThrough(type) ? 0.75 : 0.24;
+    // 스루 패스는 받는 선수가 뛰어갈 공간(전방 + 방향키 쪽)에 찔러 준다.
+    let runX = 0, runY = 0;
+    if (isThrough(type)) {
+      const rx = forward + ax * 0.6, ry = ay * 0.6;
+      const rl = Math.hypot(rx, ry) || 1;
+      const reach = 3.5 + (power ?? 0.4) * 8;
+      runX = rx / rl * reach;
+      runY = ry / rl * reach;
+    }
+    const empty = Math.hypot(ax, ay) > 0.3 ? 12 + (power ?? 0.3) * 22 : 18;
+    const tx = clamp(mate ? mate.x + mate.vx * lead + runX : p.x + (ax || (ay ? 0 : forward)) * empty, -51, 51);
+    const ty = clamp(mate ? mate.y + mate.vy * lead + runY : p.y + ay * empty, -33, 33);
     const dx = tx - p.x, dy = ty - p.y;
     const length = Math.hypot(dx, dy);
     if (length < 0.1) return;
-    const loft = type === "lob";
-    const speed = loft ? clamp(length * 0.52, 11, 24) : Math.sqrt(25 + 2 * BALL_ROLL_DECEL * length);
-    const lift = loft ? clamp(GRAVITY * length / (2 * speed), 3, 11) : 0;
+    let speed, lift = 0;
+    if (type === "lob") {
+      speed = clamp(length * 0.52, 11, 24);
+      lift = clamp(GRAVITY * length / (2 * speed), 3, 11);
+    } else if (type === "lobthrough") {
+      speed = clamp(length * 0.62, 12, 25);
+      lift = clamp(GRAVITY * length / (2 * speed), 2.5, 8);
+    } else {
+      const arrive = isThrough(type) ? 4 + (power ?? 0.4) * 4 : 5;
+      speed = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * length);
+    }
     kickBall(p, dx, dy, speed, lift);
     b.passFrom = p;
     b.passTarget = mate && { player: mate, x: tx, y: ty };
     p.passes++;
     if (p.team === "home") game.stats.passesMy++;
     else game.stats.passesOpp++;
+    if (p.team === "away" && length > 12) autoSwitchToward(tx, ty);
+  }
+
+  // 감독 모드 수비: 상대가 길게 보낸 공에 가장 가까운 우리 선수로 조작을 넘긴다.
+  function autoSwitchToward(x, y) {
+    if (game.mode !== "manager") return;
+    let best = null, bestD = Infinity;
+    for (const p of game.players) {
+      if (p.team !== "home" || p.role === "GK") continue;
+      const d = dist(p.x, p.y, x, y);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    const current = game.controlled;
+    if (best && best !== current && (!current || dist(current.x, current.y, x, y) > bestD + 4)) {
+      game.controlled = best;
+      updateHUD(true);
+    }
+  }
+
+  function passPower(pc) {
+    return clamp((game.time - pc.start) / 0.8, 0, 1);
+  }
+
+  function releasePass(key) {
+    const pc = game.passCharge;
+    if (!pc || pc.key !== key) return;
+    game.passCharge = game.passPreview = null;
+    const p = game.controlled;
+    if (game.state !== "play" || game.paused || game.ball.owner !== p) return;
+    // 짧게 톡 치면 자동 거리, 길게 누를수록 멀리 보낸다.
+    const power = passPower(pc);
+    doPass(p, pc.type, null, readMoveInput(), power < 0.12 ? null : power);
+  }
+
+  // 슛을 모으다가 패스 키: 슛하는 척 접어서 수비를 속인다.
+  function fakeShot(p) {
+    game.charging = false;
+    game.charge = 0;
+    const input = readMoveInput();
+    const turn = input.x || input.y
+      ? Math.atan2(input.y, input.x)
+      : p.heading + (Math.random() < 0.5 ? 1 : -1) * Math.PI * 0.55;
+    p.kick = 0.14;
+    p.heading = turn;
+    p.vx = Math.cos(turn) * 3;
+    p.vy = Math.sin(turn) * 3;
+    // 연타로 수비를 계속 묶어 두지 못하게 1.5초에 한 번만 속는다.
+    if (game.time < (p.fakeReadyAt || 0)) return;
+    p.fakeReadyAt = game.time + 1.5;
+    let fooled = 0;
+    for (const o of game.players) {
+      if (o.team === p.team || o.role === "GK" || dist(o.x, o.y, p.x, p.y) > 3.4) continue;
+      if (Math.random() < 0.65) {
+        o.stun = 0.5;
+        fooled++;
+      }
+    }
+    if (fooled) game.events.push({ minute: Math.round(game.clock), text: `${p.name}의 페이크 슛에 수비가 속았습니다!` });
   }
 
   function canShoot(p) {
@@ -743,28 +946,37 @@
     game.charge = 0.2;
   }
 
-  function releaseShot(curved = false) {
+  function releaseShot(curved = false, chip = false) {
     if (!game?.charging) return;
     game.charging = false;
     const power = clamp(game.charge, 0.22, 1);
     game.charge = 0;
     const p = game.controlled;
-    if (game.state === "play" && !game.paused && canShoot(p)) shootBall(p, power, curved);
+    if (game.state === "play" && !game.paused && canShoot(p)) shootBall(p, power, curved, chip);
   }
 
-  function shootBall(p, power, curved = false) {
+  function shootBall(p, power, curved = false, chip = false) {
     const goalX = p.team === "home" ? HALF_L : -HALF_L;
     const aim = p === game.controlled ? readMoveInput().y : 0;
     const aimY = clamp(aim * 2.6 + p.y * 0.1 + rand(-1.7, 1.7) * (1.05 - power * 0.3), -3.25, 3.25);
     const dx = goalX - p.x;
     const dy = aimY - p.y;
-    const spd = 21 + power * 15 + p.ovr * 0.06;
-    const spin = curved ? Math.sign(dx) * Math.sign(aimY - p.y || 1) * 6 : 0;
-    kickBall(p, dx, dy - spin * 0.55, spd * (curved ? 0.9 : 1), 1.1 + power * 2.2, spin);
+    if (chip) {
+      // 칩슛: 골라인 1.5m 뒤에 떨어지도록 높이 띄운다.
+      const range = Math.hypot(dx, dy) + 1.5;
+      const speed = clamp(range * 0.55 + power * 2, 10, 21);
+      kickBall(p, dx, dy, speed, clamp(GRAVITY * range / (2 * speed), 4, 10));
+      game.ball.chip = true;
+    } else {
+      const spd = 21 + power * 15 + p.ovr * 0.06;
+      const spin = curved ? Math.sign(dx) * Math.sign(aimY - p.y || 1) * 6 : 0;
+      kickBall(p, dx, dy - spin * 0.55, spd * (curved ? 0.9 : 1), 1.1 + power * 2.2, spin);
+    }
     p.shots++;
     if (p.team === "home") game.stats.shotsMy++;
     else game.stats.shotsOpp++;
-    game.events.push({ minute: Math.round(game.clock), text: `${p.name}의 ${power > 0.7 ? "강력한 " : ""}슈팅!` });
+    const kind = chip ? "칩슛" : curved ? "감아차기" : power > 0.7 ? "강력한 슈팅" : "슈팅";
+    game.events.push({ minute: Math.round(game.clock), text: `${p.name}의 ${kind}!` });
   }
 
   function doTackle(p, sliding) {
@@ -792,6 +1004,7 @@
     const b = game.ball;
     b.owner = p;
     b.spin = 0;
+    b.chip = false;
     b.passTarget = null;
     b.vx = b.vy = b.vz = 0;
     b.z = 0.11;
@@ -877,13 +1090,51 @@
     const scoringName = team === "home" ? game.myName : game.oppName;
     showBanner("⚽ GOAL!", `${scoringName} · ${ownGoal ? "자책골" : scorer?.name || ""}  (${game.score.my} : ${game.score.opp})`, 2.6);
     const conceding = team === "home" ? "away" : "home";
-    game.dead = { type: "goal", timer: 3.4, duration: 3.4, team: conceding, thrower: null, kickoff: conceding };
+    game.dead = { type: "goal", timer: 3.4, duration: 3.4, team: conceding, thrower: null, kickoff: conceding, scorer, ownGoal };
     game.state = "dead";
     game.charging = false;
-    game.ball.vx = game.ball.vy = game.ball.vz = 0;
-    game.ball.owner = null;
+    game.passCharge = game.passPreview = null;
+    // 공은 바로 멈추지 않고 골망 안으로 들어가 출렁이게 한다.
+    game.netHit = { side: Math.sign(b.x), y: b.y, z: b.z, t: game.time };
+    b.vx *= 0.45;
+    b.vy *= 0.45;
+    b.vz = Math.min(b.vz, 1.5);
+    b.spin = 0;
+    b.owner = null;
     updateRadar();
     updateHUD(true);
+  }
+
+  // 골 직후 공을 골망 안쪽(깊이 1.85m)에서 튕기다 멈추게 한다.
+  function settleInNet(dt) {
+    const b = game.ball;
+    const side = game.netHit?.side || Math.sign(b.x) || 1;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    b.z += b.vz * dt;
+    b.vz -= GRAVITY * dt;
+    const back = side * (HALF_L + 1.7);
+    if ((b.x - back) * side > 0) {
+      b.x = back;
+      b.vx *= -0.12;
+      b.vy *= 0.5;
+    }
+    if (Math.abs(b.y) > GOAL_HALF - 0.2) {
+      b.y = Math.sign(b.y) * (GOAL_HALF - 0.2);
+      b.vy *= -0.2;
+    }
+    if (b.z > GOAL_H - 0.15) {
+      b.z = GOAL_H - 0.15;
+      b.vz = -Math.abs(b.vz) * 0.2;
+    }
+    if (b.z <= 0.11) {
+      b.z = 0.11;
+      b.vz = Math.abs(b.vz) > 1.2 ? -b.vz * 0.35 : 0;
+      const roll = Math.exp(-3 * dt);
+      b.vx *= roll;
+      b.vy *= roll;
+    }
+    b.rot += Math.hypot(b.vx, b.vy) * dt / 0.11;
   }
 
   function updateDead(dt) {
@@ -893,13 +1144,26 @@
       return;
     }
     d.timer -= dt;
+    if (d.type === "goal") settleInNet(dt);
+    const scorer = d.type === "goal" ? d.scorer : null;
+    const celebrating = scorer && !d.ownGoal;
     for (const p of game.players) {
       if (p === d.thrower) continue;
-      const a = anchorOf(p, game.ball);
+      let a = anchorOf(p, game.ball);
+      let cap = 3.6;
+      if (celebrating && p === scorer) {
+        // 득점자는 코너 깃발 쪽으로 달려가 세리머니를 한다.
+        const side = p.team === "home" ? 1 : -1;
+        a = { x: side * (HALF_L - 6), y: Math.sign(p.y || 1) * (HALF_W - 5) };
+        cap = p.speed * 1.15;
+      } else if (celebrating && p.team === scorer.team && p.role !== "GK" && dist(p.x, p.y, scorer.x, scorer.y) < 22) {
+        a = { x: scorer.x - (p.team === "home" ? 1.6 : -1.6), y: scorer.y + (p.slotIdx % 3 - 1) * 1.4 };
+        cap = p.speed;
+      }
       const dx = a.x - p.x;
       const dy = a.y - p.y;
       const len = Math.hypot(dx, dy);
-      const spd = Math.min(3.6, len * 2.2);
+      const spd = Math.min(cap, len * 2.2);
       p.vx = lerp(p.vx, (dx / (len || 1)) * spd, 1 - Math.exp(-5 * dt));
       p.vy = lerp(p.vy, (dy / (len || 1)) * spd, 1 - Math.exp(-5 * dt));
       advancePlayer(p, p.vx, p.vy, dt);
@@ -926,7 +1190,7 @@
   /* ─────────────────────────── AI ─────────────────────────── */
   function updateChasers() {
     game.support = null;
-    if (keys.q && game.ball.owner?.team === "away") {
+    if (held("mod") && game.ball.owner?.team === "away") {
       const backup = nearestToBall("home", true, game.controlled);
       if (backup && dist(backup.x, backup.y, game.ball.x, game.ball.y) <= 22) game.support = backup;
     }
@@ -1081,12 +1345,39 @@
 
       if (p === controlled) {
         const moving = !!(input.x || input.y);
-        const guarding = keys.c;
-        const sprint = isSprinting() && p.stamina > 6 && moving && !guarding;
-        const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * (b.owner === p ? 0.91 : 1);
-        advancePlayer(p, input.x * speed, input.y * speed, dt);
+        const guarding = held("protect");
+        const sprintKey = isSprinting() && p.stamina > 6;
+        const carrier = b.owner && b.owner.team !== p.team ? b.owner : null;
+        // 수비 중 슛 키를 누르고 있으면 압박: 상대와 우리 골문 사이로 자동으로 붙는다.
+        const pressing = !!carrier && held("shoot") && !moving;
+        let dx = 0, dy = 0, gap = 0;
+        if (pressing) {
+          const goalX = p.team === "home" ? -HALF_L : HALF_L;
+          const gx = goalX - carrier.x, gy = -carrier.y;
+          const gl = Math.hypot(gx, gy) || 1;
+          dx = carrier.x + gx / gl * 0.9 - p.x;
+          dy = carrier.y + gy / gl * 0.9 - p.y;
+          gap = Math.hypot(dx, dy);
+        }
+        // 압박 중 상대 옆에 붙어 멈춰 있을 때는 질주로 치지 않아 체력이 줄지 않는다.
+        const sprint = sprintKey && (moving || gap > 0.3) && !guarding;
+        let vx, vy;
+        if (pressing) {
+          const k = gap > 0.3 ? Math.min(p.speed * (sprint ? 1.22 : 0.98) / gap, 3) : 0;
+          vx = dx * k;
+          vy = dy * k;
+          if (dist(p.x, p.y, carrier.x, carrier.y) < 1.5 && game.time >= (p.pressTackleAt || 0)) {
+            p.pressTackleAt = game.time + 1.0;
+            doTackle(p, false);
+          }
+        } else {
+          const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * (b.owner === p ? 0.91 : 1);
+          vx = input.x * speed;
+          vy = input.y * speed;
+        }
+        advancePlayer(p, vx, vy, dt);
         p.stamina = clamp(p.stamina + (sprint ? -10 : 3.6) * dt, 4, 100);
-        p.idle = moving || guarding || game.charging ? 0 : p.idle + dt;
+        p.idle = moving || guarding || pressing || game.charging || game.passCharge ? 0 : p.idle + dt;
         if (b.owner === p && p.idle > 2.2) aiWithBall(p, dt);
       } else {
         const target = aiTarget(p);
@@ -1104,7 +1395,7 @@
           && game.time >= (p.challengeAfter || 0) && dist(p.x, p.y, b.x, b.y) < 1.4) {
           p.challengeAfter = game.time + 1.45;
           p.tackle = 0.38;
-          const protectedBall = b.owner === controlled && keys.c;
+          const protectedBall = b.owner === controlled && held("protect");
           if (Math.random() < (protectedBall ? 0.17 : 0.4)) {
             b.owner.stun = 0.23;
             p.tackles++;
@@ -1204,7 +1495,8 @@
       const toward = p.team === "home" ? b.vx < -6 : b.vx > 6;
       if (!toward || p.dive > 0) continue;
       if (dist(p.x, p.y, b.x, b.y) < 1.9 && b.z < 2.6) {
-        const chance = clamp(0.28 + p.ovr * 0.003, 0.32, 0.58);
+        // 머리 위로 떨어지는 칩슛은 막기 어렵다.
+        const chance = clamp(0.28 + p.ovr * 0.003, 0.32, 0.58) * (b.chip && b.z > 1.6 ? 0.35 : 1);
         if (Math.random() < chance) {
           p.dive = 0.5;
           p.saves++;
@@ -1286,6 +1578,19 @@
 
     if (game.charging) {
       game.charge = clamp((game.time - game.chargeStart) / 0.85, 0.2, 1);
+    }
+    const pc = game.passCharge;
+    if (pc) {
+      if (game.ball.owner !== game.controlled || game.state !== "play") {
+        game.passCharge = game.passPreview = null;
+      } else {
+        pc.power = passPower(pc);
+        // 받을 동료 미리보기는 0.1초마다만 다시 계산한다.
+        if (game.time >= game.nextPreview) {
+          game.nextPreview = game.time + 0.1;
+          game.passPreview = pickPassTarget(game.controlled, pc.type, readMoveInput(), pc.power < 0.12 ? null : pc.power);
+        }
+      }
     }
 
     if (game.paused || game.state === "finished") {
@@ -1864,9 +2169,37 @@
     ctx.fillRect(0, 0, W, H);
   }
 
+  // 조작 중인 선수 머리 위 이름표 + 슛·패스 게이지 (FIFA식 표시)
+  function updateTag(project) {
+    const p = game.controlled;
+    const tag = dom.tag;
+    const gauge = game.charging ? game.charge : game.passCharge ? game.passCharge.power : -1;
+    // 2D 화면은 캔버스에 이름표를 직접 그리므로 게이지를 모을 때만 띄운다.
+    const show = p && game.state !== "finished" && (stadium || gauge >= 0);
+    const pt = show && project(p.x, p.y, 2.35);
+    if (!pt || !pt.visible) {
+      tag.hidden = true;
+      return;
+    }
+    tag.hidden = false;
+    tag.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -100%)`;
+    if (tag.dataset.id !== p.id) {
+      tag.dataset.id = p.id;
+      dom.tagName.textContent = shorten(p.name, 9);
+    }
+    tag.classList.toggle("is-focus", p === game.focus);
+    tag.classList.toggle("is-charging", gauge >= 0);
+    tag.classList.toggle("is-shot", game.charging);
+    dom.tagFill.style.width = `${Math.round(Math.max(0, gauge) * 100)}%`;
+  }
+
   function drawScene() {
     if (!game || !ctx || !dom) return;
-    if (stadium) { stadium.render(); return; }
+    if (stadium) {
+      stadium.render();
+      updateTag(stadium.project);
+      return;
+    }
     const W = game.W;
     const H = game.H;
     ctx.clearRect(0, 0, W, H);
@@ -1909,6 +2242,10 @@
     }
 
     drawVignette();
+    updateTag((x, y, z) => {
+      const pr = proj(x, y, z);
+      return { x: pr.sx, y: pr.sy, visible: pr.depth > 6 };
+    });
   }
 
   /* ─────────────────────────── HUD ─────────────────────────── */
@@ -2013,6 +2350,7 @@
     if (!game || game.state === "finished") return;
     game.paused = true;
     game.charging = false;
+    game.passCharge = game.passPreview = null;
     dom.panel.innerHTML = `
       <h2>⏸ 일시정지</h2>
       <p>${shorten(game.myName, 14)} ${game.score.my} : ${game.score.opp} ${shorten(game.oppName, 14)} · ${Math.floor(game.clock)}'</p>
@@ -2021,8 +2359,14 @@
         <button type="button" class="arc-btn" data-panel="restart">🔁 처음부터</button>
         <button type="button" class="arc-btn is-ghost" data-panel="quit">✕ 경기 나가기</button>
       </div>
+      <div class="arc-layouts" role="radiogroup" aria-label="조작 방식">
+        <span>조작 방식</span>
+        ${Object.entries(LAYOUTS).map(([id, l]) =>
+          `<button type="button" class="arc-layout${id === layoutId ? " is-on" : ""}" role="radio" aria-checked="${id === layoutId}" data-layout="${id}">${l.name}</button>`
+        ).join("")}
+      </div>
       <div class="arc-panel-help">
-        ${CONTROLS}
+        ${controlsHelp()}
       </div>
     `;
     dom.modal.classList.add("is-show");
@@ -2032,6 +2376,15 @@
         if (act === "resume") closePanel();
         else if (act === "restart") restartMatch();
         else if (act === "quit") quitMatch();
+      });
+    });
+    dom.panel.querySelectorAll("[data-layout]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        layoutId = btn.dataset.layout;
+        pressed.clear();
+        try { localStorage.setItem(LAYOUT_STORE, layoutId); } catch (e) {}
+        dom.hint.innerHTML = hintHtml();
+        openPausePanel();
       });
     });
   }
@@ -2197,7 +2550,7 @@
     clearTimeout(bannerTimer);
     stadium?.dispose();
     stadium = null;
-    for (const k of Object.keys(keys)) delete keys[k];
+    pressed.clear();
     touchInput.x = touchInput.y = 0;
     unbindInput();
     window.removeEventListener("resize", resizeCanvas);
