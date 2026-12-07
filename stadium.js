@@ -580,8 +580,9 @@
         fov = 34;
       } else if (view === "pro") {
         const y = c.y*0.8 + b.y*0.2;
-        desiredTarget.set(Math.min(c.x+9, 56), 1.2, -y);
-        desiredEye.set(Math.max(c.x-10.5, -49), 5.6, -(c.y*0.9 + b.y*0.1));
+        const fx = Math.sign(game.viewForward?.x || 1); // 후반에 진영이 바뀌면 반대쪽을 본다
+        desiredTarget.set(Math.max(-56, Math.min(c.x + 9 * fx, 56)), 1.2, -y);
+        desiredEye.set(Math.max(-49, Math.min(c.x - 10.5 * fx, 49)), 5.6, -(c.y*0.9 + b.y*0.1));
         fov = 54;
       } else {
         const close = view === "close";
