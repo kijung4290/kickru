@@ -233,67 +233,200 @@
       mesh(plane, lightPanel, 0, 0, 0.26, 8, 4.2, 1, head);
     }
 
-    // A shared articulated rig. Instance each shape across both teams to bound draw calls.
-    const jersey = own(new T.LatheGeometry([[.18,0],[.193,.07],[.171,.2],[.226,.38],[.233,.44],[.105,.50]].map(([r,y])=>new T.Vector2(r,y)),18));
-    const tapered = own(new T.CylinderGeometry(0.92,0.7,1,12));
+    // 사실적인 선수 모형: 부위마다 곡면(선반 회전체·캡슐)을 겹쳐 이음매 없이 보이게 하고,
+    // 같은 모양·재질끼리 InstancedMesh로 묶어 선수 수와 상관없이 약 30번만 그린다. 관절 구조는 애니메이션과 그대로 맞춘다.
+    const lathe = (pts, seg = 14, phiStart = 0, phiLength = Math.PI * 2) => own(new T.LatheGeometry(pts.map(([r, y]) => new T.Vector2(r, y)), seg, phiStart, phiLength));
+    const capsule = (r, l, seg = 10) => own(new T.CapsuleGeometry(r, l, 3, seg));
+    // 몸통: 엉덩이 → 허리 → 가슴 → 어깨 → 목둘레 (앞뒤로 눌러 납작하게 쓴다)
+    const torsoGeo = lathe([[.001,-.01],[.152,0],[.148,.09],[.146,.15],[.162,.25],[.185,.35],[.196,.41],[.19,.46],[.15,.495],[.08,.515],[.06,.52],[.001,.522]], 18);
+    const shortsGeo = lathe([[.001,-.135],[.158,-.125],[.172,-.05],[.163,.04],[.153,.1],[.001,.1]], 16);
+    // 머리: 턱이 좁고 정수리가 둥근 옆모습을 돌려 만든다 (가운데가 목 관절 위 0.148m)
+    const headGeo = lathe([[.001,-.125],[.04,-.123],[.068,-.104],[.085,-.068],[.096,-.02],[.102,.03],[.101,.07],[.088,.108],[.06,.134],[.001,.146]], 18);
+    // 종아리 근육이 불룩한 양말, 아래로 갈수록 가는 허벅지
+    const sockGeo = lathe([[.038,-.375],[.042,-.34],[.055,-.25],[.061,-.17],[.058,-.1],[.052,-.03],[.05,0]], 16);
+    const thighGeo = lathe([[.05,-.36],[.058,-.3],[.068,-.2],[.076,-.1],[.08,-.03],[.075,0]], 16);
+    const sleeveGeo = capsule(.058, .07);
+    const upperArmGeo = capsule(.045, .15);
+    const forearmGeo = lathe([[.001,-.195],[.032,-.19],[.036,-.15],[.043,-.08],[.044,-.03],[.04,0]], 14);
+    const bootGeo = capsule(.046, .13);
+    // 머리카락 두 조각 (점은 아래→위 순서라야 면이 바깥을 본다):
+    // 정수리 덮개는 이마 선(눈 위 약 5cm)부터 위를 360° 덮고, 뒤·옆 조각은 얼굴 쪽 120°를 비워 둔 채 뒤통수와 옆머리를 덮는다.
+    const hairTop = (g, lift) => lathe([[.104 + g,.068],[.1 + g,.092],[.09 + g,.113 + lift * .5],[.066 + g,.138 + lift * .8],[.001,.148 + lift]], 16);
+    const hairBack = (g, low) => lathe([[.086 + g, low],[.1 + g,-.02],[.106 + g,.02],[.105 + g,.06],[.101 + g,.085]], 12, Math.PI - 2.1, 4.2);
+    // 0 보통 · 1 짧게 깎은 머리 · 2 볼륨 있는 머리 · 3 뒤로 기른 머리
+    const hairGeos = [[hairTop(.008,.012), hairBack(.006,-.06)], [hairTop(.003,.004), hairBack(.002,-.05)], [hairTop(.02,.045), hairBack(.016,-.06)], [hairTop(.009,.014), hairBack(.01,-.13)]];
+    const torus = own(new T.TorusGeometry(1, 0.16, 6, 14));
+    const neckGeo = capsule(.056, .045);
+    const shortsLegGeo = capsule(.088, .09);
     const parts = new Map();
     function joint(parent,x,y,z) {
       const node=new T.Object3D();
       node.position.set(x,y,z); parent.add(node); return node;
     }
-    function part(parent,geometry,color,x,y,z,w,h,d) {
+    function part(parent,geometry,color,x,y,z,w,h,d,material=fabric) {
       const node=joint(parent,x,y,z);
       node.scale.set(w,h,d);
-      if(!parts.has(geometry)) parts.set(geometry,[]);
-      parts.get(geometry).push({node,color});
+      const key = geometry.uuid + material.uuid;
+      if(!parts.has(key)) parts.set(key,{geometry,material,entries:[]});
+      parts.get(key).entries.push({node,color});
       return node;
     }
+
+    // 원단: 밝은 직조 무늬를 색 텍스처로 입혀 저지 질감을 낸다 (범프맵보다 훨씬 가볍다).
+    const weave = texture(64, 64, (c, w, h) => {
+      c.fillStyle = "#ffffff"; c.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+        const v = (x + y) % 4 === 0 ? 236 : 252 + Math.random() * 3;
+        c.fillStyle = `rgb(${v},${v},${v})`; c.fillRect(x, y, 2, 2);
+      }
+    });
+    weave.wrapS = weave.wrapT = T.RepeatWrapping;
+    weave.repeat.set(8, 8);
+    const fabric = own(new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, map: weave }));
+    const skinMat = own(new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.58 }));
+    // 머리카락: 결 방향으로 가는 줄무늬
+    const strands = texture(64, 64, (c, w, h) => {
+      c.fillStyle = "#ffffff"; c.fillRect(0, 0, w, h);
+      for (let i = 0; i < 90; i++) {
+        const x = Math.random() * w, v = 170 + Math.random() * 70;
+        c.strokeStyle = `rgb(${v},${v},${v})`; c.lineWidth = 1; c.beginPath(); c.moveTo(x, 0); c.lineTo(x + (Math.random() - 0.5) * 6, h); c.stroke();
+      }
+    });
+    strands.wrapS = strands.wrapT = T.RepeatWrapping;
+    strands.repeat.set(4, 1);
+    const hairMat = own(new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, map: strands }));
+    const leatherMat = own(new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.05 }));
+    // 얼굴: 흰 바탕에 눈·눈썹·코 그늘·입을 그려 두면, 인스턴스 색(피부색)이 곱해져 피부톤마다 맞는 얼굴이 된다.
+    // 선반 회전체의 u=0(=1)이 정면이라 정면 무늬는 양쪽 끝에 나눠 그린다.
+    const face = texture(512, 256, (c, w, h) => {
+      c.fillStyle = "#ffffff"; c.fillRect(0, 0, w, h);
+      const at = (fn) => { fn(0); fn(w); };
+      const vy = (v) => (1 - v) * h; // v: 머리 아래(0) → 위(1)
+      at((cx) => {
+        for (const s of [-1, 1]) {
+          const ex = cx + s * 30;
+          // 눈두덩 그늘
+          c.fillStyle = "rgba(120,95,85,0.35)"; c.beginPath(); c.ellipse(ex, vy(0.55), 15, 7, 0, 0, Math.PI * 2); c.fill();
+          // 눈썹
+          c.strokeStyle = "rgba(45,30,22,0.9)"; c.lineWidth = 3.6; c.lineCap = "round";
+          c.beginPath(); c.moveTo(ex - s * 13, vy(0.6)); c.quadraticCurveTo(ex, vy(0.625), ex + s * 12, vy(0.595)); c.stroke();
+          // 볼 그늘
+          c.fillStyle = "rgba(150,110,100,0.18)"; c.beginPath(); c.ellipse(cx + s * 40, vy(0.44), 16, 22, 0, 0, Math.PI * 2); c.fill();
+        }
+        // 콧대·콧망울 그늘
+        c.fillStyle = "rgba(130,95,85,0.35)"; c.beginPath(); c.ellipse(cx, vy(0.46), 8, 5, 0, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = "rgba(140,105,95,0.3)"; c.lineWidth = 2; c.beginPath(); c.moveTo(cx - 4, vy(0.54)); c.lineTo(cx - 3, vy(0.47)); c.stroke();
+        // 입술
+        c.fillStyle = "rgba(160,85,75,0.85)"; c.beginPath(); c.ellipse(cx, vy(0.375), 14, 3.6, 0, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = "rgba(90,45,40,0.8)"; c.lineWidth = 1.6; c.beginPath(); c.moveTo(cx - 14, vy(0.375)); c.quadraticCurveTo(cx, vy(0.365), cx + 14, vy(0.375)); c.stroke();
+        // 턱 아래 그늘
+        c.fillStyle = "rgba(120,90,80,0.22)"; c.beginPath(); c.ellipse(cx, vy(0.2), 40, 14, 0, 0, Math.PI * 2); c.fill();
+      });
+    });
+    const faceMat = own(new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, map: face }));
+
+    // 유니폼 상의 무늬: 팀마다 세로 줄무늬·사선 띠·옆구리 패널 중 하나, 목둘레·밑단 마감, 가슴 스폰서 글자.
+    const kitMats = new Map();
+    // 상의 회전체는 점 순서로 v가 정해진다: 밑단 v≈0.1~0.2, 가슴 v≈0.45, 목둘레 v≈0.8~1 (캔버스 y = (1-v)·높이).
+    function kitMaterial(kit, plain = false, sponsor = true) {
+      const key = [kit.shirt, kit.shirt2, kit.num, plain, sponsor].join("|");
+      if (kitMats.has(key)) return kitMats.get(key);
+      const hash = [...key].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+      const pattern = !plain && kit.shirt2 && kit.shirt2.toLowerCase() !== kit.shirt.toLowerCase() ? ["stripes", "sash", "panels"][hash % 3] : "plain";
+      const map = texture(512, 256, (c, w, h) => {
+        c.fillStyle = kit.shirt; c.fillRect(0, 0, w, h);
+        c.globalAlpha = 0.9;
+        c.fillStyle = kit.shirt2;
+        if (pattern === "stripes") {
+          for (let x = 16; x < w; x += 64) c.fillRect(x, h * 0.05, 22, h * 0.75);
+        } else if (pattern === "sash") {
+          c.beginPath(); c.moveTo(w * 0.86, 10); c.lineTo(w * 0.98, 10); c.lineTo(w * 0.14 + w, h); c.lineTo(w * 0.02 + w, h); c.closePath(); c.fill();
+          c.beginPath(); c.moveTo(w * 0.86 - w, 10); c.lineTo(w * 0.98 - w, 10); c.lineTo(w * 0.14, h); c.lineTo(w * 0.02, h); c.closePath(); c.fill();
+        } else {
+          for (const u of [0.25, 0.75]) c.fillRect(u * w - 18, h * 0.05, 36, h * 0.75);
+        }
+        c.globalAlpha = 1;
+        // 목둘레·밑단 마감선
+        c.fillStyle = kit.shirt2 || "#ffffff"; c.fillRect(0, 0, w, h * 0.05);
+        c.fillStyle = "rgba(0,0,0,0.22)"; c.fillRect(0, h * 0.8, w, h * 0.04);
+        if (sponsor) {
+          // 가슴 스폰서 (정면 = 양쪽 끝)
+          c.font = "italic 900 30px Arial"; c.textAlign = "center"; c.textBaseline = "middle";
+          c.fillStyle = kit.num || "#ffffff";
+          for (const cx of [0, w]) c.fillText("KICKRU", cx, h * 0.55);
+          // 왼쪽 가슴 엠블럼
+          c.fillStyle = kit.shirt2 || "#ffffff"; c.beginPath(); c.arc(w - 46, h * 0.46, 9, 0, Math.PI * 2); c.fill();
+        }
+        // 직조 무늬
+        for (let y = 0; y < h; y += 2) for (let x = (y / 2) % 2 * 2; x < w; x += 4) { c.fillStyle = "rgba(0,0,0,0.07)"; c.fillRect(x, y, 2, 2); }
+        for (let x = 0; x < w; x += 3) { c.fillStyle = "rgba(255,255,255,0.03)"; c.fillRect(x, 0, 1, h); }
+        // 옷 주름·음영
+        const g = c.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, "rgba(255,255,255,0.08)"); g.addColorStop(0.6, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,0.18)");
+        c.fillStyle = g; c.fillRect(0, 0, w, h);
+      });
+      const mat = own(new T.MeshStandardMaterial({ map, roughness: 0.84 }));
+      kitMats.set(key, mat);
+      return mat;
+    }
+
     const figures = [...game.players, ...(game.officials || [])].map(p => {
       const root = new T.Group();
       const body = joint(root,0,0.9,0);
       const kit = p.role==="GK" ? game.kits[p.team==="home"?"myGk":"oppGk"] : p.colors;
-      part(body,jersey,kit.shirt,0,.04,0,1,1,.72);
-      part(body,sphere,kit.shorts,0,.015,0,.20,.13,.14);
-      part(body,sphere,p.skin,0,.54,0,.077,.11,.076);
+      const gk = p.role === "GK";
+      // 몸통·반바지·목·깃
+      const official = p.team === "ref";
+      part(body,torsoGeo,"#ffffff",0,0,0,1,1,.7,kitMaterial(kit, gk || official, !official));
+      part(body,shortsGeo,kit.shorts,0,0,0,1,1,.76);
+      part(body,neckGeo,p.skin,0,.55,0,1,1,1,skinMat);
+      const collar = part(body,torus,kit.shirt2 || kit.shirt,0,.51,0,.072,.072,.06);
+      collar.rotation.x = Math.PI / 2;
+      // 머리·얼굴·귀·코·머리카락
       const neck = joint(body,0,.54,0);
-      part(neck,sphere,p.skin,0,.148,.014,.106,.145,.103);
+      part(neck,headGeo,p.skin,0,.138,0,1,1,.98,faceMat);
+      part(neck,sphere,p.skin,0,.13,.092,.012,.03,.016,skinMat);
+      for (const side of [-1,1]) {
+        part(neck,sphere,p.skin,side*.099,.138,-.012,.012,.024,.016,skinMat);
+        part(neck,sphere,"#f1ece4",side*.033,.159,.088,.013,.0075,.006,skinMat);
+        part(neck,sphere,"#24170f",side*.033,.159,.0935,.0052,.0052,.003,skinMat);
+      }
       // 머리 모양: 0 보통 · 1 짧게 깎은 머리 · 2 볼륨 있는 머리 · 3 뒤로 기른 머리
       const style = p.team === "ref" ? 0 : (p.slotIdx * 3 + (p.team === "home" ? 1 : 2)) % 4;
-      if (style === 1) part(neck,sphere,p.hair,0,.205,-.004,.108,.07,.106);
-      else if (style === 2) part(neck,sphere,p.hair,0,.232,-.01,.118,.108,.116);
-      else part(neck,sphere,p.hair,0,.218,-.004,.11,.089,.108);
-      if (style === 3) part(neck,sphere,p.hair,0,.13,-.07,.1,.13,.06);
-      part(neck,sphere,p.skin,0,.151,.103,.029,.034,.027);
-      part(body,sphere,kit.shirt2,0,.53,0,.104,.023,.080);
-      part(body,sphere,kit.shirt2,-.085,.397,.116,.027,.031,.014);
-      for (const side of [-1,1]) {
-        part(neck,sphere,p.skin,side*.104,.142,.005,.021,.034,.019);
-        part(neck,sphere,p.hair,side*.042,.171,.102,.014,.006,.006);
-      }
-      // 등번호 (심판은 없음)
+      // 머리카락 덮개는 머리(반지름 0.103, 정수리 +0.146)보다 살짝 크게 덮는다.
+      for (const geo of hairGeos[style]) part(neck,geo,p.hair,0,.138,0,1,1,1,hairMat);
+      // 등번호와 이름
       if (p.team !== "ref") {
-        const digits=texture(64,64,(c,w,h)=>{
-          c.font="bold 52px Arial"; c.textAlign="center"; c.fillStyle=kit.num; c.fillText(String(p.num),w/2,52);
+        const digits=texture(128,128,(c,w,h)=>{
+          c.fillStyle=kit.num; c.textAlign="center";
+          c.font="bold 18px Arial"; c.fillText(String(p.name || "").slice(0, 10).toUpperCase(),w/2,22);
+          c.font="bold 84px Arial"; c.fillText(String(p.num),w/2,108);
         });
-        const number=mesh(plane,basic({map:digits,transparent:true,depthWrite:false}),0,.35,-.158,.25,.24,1,body);
+        const number=mesh(plane,basic({map:digits,transparent:true,depthWrite:false}),0,.33,-.14,.24,.24,1,body);
         number.rotation.y=Math.PI;
       }
       scene.add(root);
+      const boot = ["#1f2329","#f2f2ee","#e8502b","#2563eb","#facc15"][(p.slotIdx * 7 + (p.team === "home" ? 0 : 2)) % 5];
       const limbs=[-1,1].map(sign=>{
-        const hip=joint(body,.102*sign,0,0), knee=joint(hip,0,-.416,0);
-        part(hip,tapered,kit.shorts,0,-.095,0,.111,.23,.126);
-        part(hip,sphere,p.skin,0,-.295,0,.083,.169,.093);
-        part(knee,sphere,p.skin,0,-.018,0,.073,.078,.072);
-        part(knee,tapered,kit.socks,0,-.198,0,.079,.348,.08);
-        part(knee,tapered,kit.shirt2,0,-.056,0,.079,.023,.081);
-        part(knee,sphere,["#23272c","#b3b8a8","#da6339"][p.slotIdx%3],0,-.369,.048,.072,.059,.145);
-        const arm=joint(body,.211*sign,.434,0), elbow=joint(arm,0,-.27,0);
+        const hip=joint(body,.098*sign,0,0), knee=joint(hip,0,-.416,0);
+        // 다리: 반바지 자락 → 허벅지 → 무릎 → 양말(종아리) → 양말 띠 → 축구화와 밑창
+        part(hip,shortsLegGeo,kit.shorts,0,-.07,0,1,1,1);
+        part(hip,thighGeo,p.skin,0,-.05,0,1,1,1,skinMat);
+        part(knee,sphere,p.skin,0,-.005,.008,.054,.06,.056,skinMat);
+        part(knee,sockGeo,kit.socks,0,0,0,1,1,1);
+        const band = part(knee,torus,kit.shirt2 || kit.socks,0,-.045,0,.054,.054,.05);
+        band.rotation.x = Math.PI / 2;
+        const shoe = part(knee,bootGeo,boot,0,-.385,.04,.92,1,.78,leatherMat);
+        shoe.rotation.x = Math.PI / 2;
+        part(knee,box,"#d9dbd4",0,-.425,.04,.078,.016,.235);
+        // 팔: 어깨 → 소매 → 위팔 → 아래팔(골키퍼는 긴소매) → 손(골키퍼는 장갑)
+        const arm=joint(body,.205*sign,.43,0), elbow=joint(arm,0,-.27,0);
         arm.rotation.z=.14*sign;
-        part(arm,sphere,kit.shirt,0,-.064,0,.088,.117,.091);
-        part(arm,tapered,kit.shirt2,0,-.137,0,.071,.019,.077);
-        part(arm,sphere,p.skin,0,-.194,0,.056,.107,.06);
-        part(elbow,sphere,p.skin,0,-.114,0,.05,.144,.053);
-        part(elbow,sphere,p.role==="GK"?"#e6e8d9":p.skin,0,-.25,.005,.047,.065,.045);
+        part(arm,sphere,kit.shirt,-sign*.008,-.02,0,.061,.064,.064);
+        part(arm,sleeveGeo,kit.shirt,0,-.075,0,1,1,1);
+        part(arm,upperArmGeo,gk ? kit.shirt : p.skin,0,-.18,0,1,1,1,gk ? fabric : skinMat);
+        part(elbow,forearmGeo,gk ? kit.shirt : p.skin,0,0,0,1,1,1,gk ? fabric : skinMat);
+        part(elbow,sphere,gk ? "#e6e8d9" : p.skin,0,-.235,.005,.04,.058,.03,gk ? fabric : skinMat);
         // 부심은 오른손에 깃발을 든다.
         if (p.role === "AR" && sign === -1) {
           part(elbow,box,"#e5e7eb",0,-.36,.02,.018,.32,.018);
@@ -305,13 +438,13 @@
       return {p,root,body,neck,limbs,ready:0,cheer:0,overhead:0,shield:0,idleT:0,yaw:root.rotation.y};
     });
     const batches=[];
-    const fabric=paint(0xffffff);
-    for(const [geometry,entries] of parts){
-      const batch=new T.InstancedMesh(geometry,fabric,entries.length);
+    const smallParts = new Set([torus, box, sphere]);
+    for(const {geometry,material,entries} of parts.values()){
+      const batch=new T.InstancedMesh(geometry,material,entries.length);
       batch.instanceMatrix.setUsage(T.DynamicDrawUsage);
       entries.forEach(({color},i)=>batch.setColorAt(i,new T.Color(color)));
       batch.frustumCulled=false;
-      batch.castShadow=true;
+      batch.castShadow=!smallParts.has(geometry);
       scene.add(batch);
       batches.push({batch,entries});
     }
