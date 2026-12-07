@@ -496,6 +496,7 @@
             <button type="button" class="arc-mini" id="arc-camera"></button>
             ${game.mode === "manager" ? '<button type="button" class="arc-mini" id="arc-tactic" title="수비 · 균형 · 공격 전술 전환">전술 · 균형</button>' : ""}
             <button type="button" class="arc-mini" id="arc-speed">1x</button>
+            ${document.fullscreenEnabled ? '<button type="button" class="arc-mini" id="arc-full" title="전체 화면 (F)" aria-label="전체 화면">⛶</button>' : ""}
             <button type="button" class="arc-mini" id="arc-pause">⏸</button>
             <button type="button" class="arc-mini arc-exit" id="arc-exit">✕</button>
           </div>
@@ -661,6 +662,7 @@
     // 마우스로 누른 상단 버튼에 포커스가 남으면 Space(볼 보호)가 그 버튼을 다시 누른다.
     dom.overlay.querySelectorAll(".arc-mini").forEach((btn) => btn.addEventListener("click", () => btn.blur()));
     dom.pauseBtn.addEventListener("click", () => togglePause());
+    dom.overlay.querySelector("#arc-full")?.addEventListener("click", toggleFullscreen);
     dom.speedBtn.addEventListener("click", () => {
       game.speed = game.speed === 1 ? 2 : 1;
       dom.speedBtn.textContent = game.speed + "x";
@@ -799,6 +801,7 @@
 
   function onKeyDown(e) {
     if (!game || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.code === "KeyF" && !e.repeat && !actionOf(e.code)) { e.preventDefault(); return toggleFullscreen(); }
     const action = actionOf(e.code);
     if (!action || game.state === "finished") return;
     if (game.paused && action !== "pause") return;
@@ -810,6 +813,16 @@
     if (trySkip(action)) return;
     if (action !== "skip") pressAction(action);
   }
+
+  // 전체 화면: 휴대폰에서는 가로로 고정도 시도한다 (지원하지 않으면 조용히 넘어감).
+  function toggleFullscreen() {
+    if (!dom?.overlay || !document.fullscreenEnabled) return;
+    if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+    dom.overlay.requestFullscreen({ navigationUI: "hide" }).then(() => {
+      if (isTouch() && screen.orientation?.lock) screen.orientation.lock("landscape").catch(() => {});
+    }).catch(() => {});
+  }
+  const isTouch = () => window.matchMedia?.("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
 
   function onKeyUp(e) {
     if (!pressed.delete(e.code)) return;
@@ -3059,6 +3072,7 @@
         game.state = "play";
         hideBanner();
         say("주심의 휘슬과 함께 킥오프!", 2);
+        if (isTouch() && window.innerHeight > window.innerWidth) setTimeout(() => game && say("📱 가로로 돌리면 경기장이 더 넓게 보입니다", 1), 2800);
       }
       return;
     }

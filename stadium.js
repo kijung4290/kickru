@@ -13,6 +13,47 @@
     }
     return skinnedAsset;
   }
+  // 실사 모형 다듬기(파일당 한 번): 로우폴리의 각진 면을 부드러운 음영으로 바꾸고,
+  // 상의·반바지에는 무늬를 입힐 수 있게 몸을 둘러 감는 UV를 만든다 (원본 UV는 한 점에 몰려 있음).
+  function prepareSkinnedAsset(gltf) {
+    if (gltf.userData.kickruPrepared) return;
+    gltf.userData.kickruPrepared = true;
+    const U = window.THREE.BufferGeometryUtils;
+    const done = new Map();
+    gltf.scene.traverse((o) => {
+      if (!o.isSkinnedMesh || o.material.name === "Eye") return;
+      if (!done.has(o.geometry)) {
+        let g = o.geometry.clone();
+        g.deleteAttribute("normal");
+        g = U.mergeVertices(g, 1e-4);
+        g.computeVertexNormals();
+        if (o.material.name === "LightBrown" || o.material.name === "LightBlue") g = wrapAroundUV(g);
+        done.set(o.geometry, g);
+      }
+      o.geometry = done.get(o.geometry);
+    });
+  }
+  // 몸 둘레 각도 → u (정면 = 0, 오른쪽으로 갈수록 커짐), 높이 → v (아래 0 · 위 1).
+  // 뒤쪽 이음매를 가로지르는 삼각형은 u에 1을 더해 텍스처 반복으로 이어 준다.
+  function wrapAroundUV(geometry) {
+    const g = geometry.toNonIndexed();
+    const pos = g.attributes.position;
+    g.computeBoundingBox();
+    const y0 = g.boundingBox.min.y, span = g.boundingBox.max.y - y0 || 1;
+    // 몸통 중심(메시는 원점보다 앞쪽에 있다)을 기준으로 둘레 각도를 잰다.
+    const cx = (g.boundingBox.min.x + g.boundingBox.max.x) / 2, cz = (g.boundingBox.min.z + g.boundingBox.max.z) / 2;
+    const uv = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      uv[i * 2] = (Math.atan2(pos.getX(i) - cx, pos.getZ(i) - cz) / (Math.PI * 2) + 1) % 1;
+      uv[i * 2 + 1] = (pos.getY(i) - y0) / span;
+    }
+    for (let i = 0; i < pos.count; i += 3) {
+      const a = uv[i * 2], b = uv[i * 2 + 2], c = uv[i * 2 + 4];
+      if (Math.max(a, b, c) - Math.min(a, b, c) > 0.5) for (let k = 0; k < 3; k++) if (uv[(i + k) * 2] < 0.5) uv[(i + k) * 2] += 1;
+    }
+    g.setAttribute("uv", new window.THREE.BufferAttribute(uv, 2));
+    return g;
+  }
   function create(canvas, game) {
     const T = window.THREE;
     const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -576,12 +617,34 @@
     const rollAxis = new T.Vector3(), rollRotation = new T.Quaternion();
     const projected = new T.Vector3();
     let viewW = 1, viewH = 1;
+    const maxRatio = Math.min(window.devicePixelRatio || 1, 1.65);
+    const perf = { ratio: maxRatio, last: 0, sum: 0, n: 0 };
+    function adaptQuality() {
+      const now = performance.now();
+      const dt = perf.last ? now - perf.last : 0;
+      perf.last = now;
+      if (!dt || dt > 250) return; // 탭 전환·일시 멈춤은 빼고 잰다
+      perf.sum += dt; perf.n++;
+      if (perf.sum < 1500) return;
+      const avg = perf.sum / perf.n;
+      perf.sum = perf.n = 0;
+      let next = perf.ratio;
+      if (avg > 24) next = Math.max(0.7, perf.ratio - 0.2);           // 40fps 아래
+      else if (avg < 15 && perf.ratio < maxRatio) next = Math.min(maxRatio, perf.ratio + 0.15); // 여유 있음
+      if (Math.abs(next - perf.ratio) > 0.01) {
+        perf.ratio = next;
+        renderer.setPixelRatio(next);
+        renderer.setSize(viewW, viewH, false);
+      }
+    }
     let lastTime = -1;
 
     // 시점별 카메라. 근접·중계는 터치라인 쪽 높은 곳, 선수 뒤는 공격 방향(+x)을 바라본다.
     function aimCamera(elapsed, first) {
       const b = game.ball, c = game.controlled;
-      const narrow = Math.max(1, 1.15/camera.aspect);
+      const portrait = camera.aspect < 0.85;
+      const narrow = Math.min(portrait ? 1.75 : 3, Math.max(1, 1.15/camera.aspect));
+      const lift = portrait ? 1.45 : 1; // 세로 화면은 더 높이서 내려다본다
       // 골이 들어가면 1초 동안은 출렁이는 골망을 보여 주고, 그다음 득점자를 가까이 잡는다 (자책골은 제외).
       const d = game.state === "dead" ? game.dead : null;
       const scorer = d?.type === "goal" && !d.ownGoal && d.duration - d.timer > 1 ? d.scorer : null;
@@ -618,7 +681,7 @@
         const lead = Math.max(-5, Math.min(5, b.vx*0.22));
         const cx = b.x*(1-follow) + c.x*follow + lead, cy = b.y*(1-follow) + c.y*follow;
         desiredTarget.set(cx, 0.8, -cy);
-        desiredEye.set(cx*.93, (close ? 9.5 : 16.5)*narrow, -cy + (close ? 18.5 : 30)*narrow);
+        desiredEye.set(cx*.93, (close ? 9.5 : 16.5)*narrow*lift, -cy + (close ? 18.5 : 30)*narrow);
       }
       const k = first ? 1 : 1 - Math.exp(-5*elapsed);
       target.lerp(desiredTarget, k);
@@ -706,6 +769,7 @@
       }, (e) => console.warn("[kickru] 실사 선수 모형을 불러오지 못했습니다", e));
     }
     function setupSkinned(gltf) {
+      prepareSkinnedAsset(gltf);
       const clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]));
       const base = {};
       gltf.scene.traverse((o) => { if (o.isMesh) base[o.material.name] = o.material; });
@@ -718,19 +782,45 @@
         return m;
       };
       const kitCache = new Map();
-      const kitMats = (kit, bootColor) => {
-        const key = [kit.shirt, kit.shorts, kit.socks, bootColor].join("|");
+      const kitMats = (kit, bootColor, plain, sponsor) => {
+        const key = [kit.shirt, kit.shirt2, kit.shorts, kit.socks, bootColor, plain, sponsor].join("|");
         if (!kitCache.has(key)) {
+          const shirt = kitMaterial(kit, plain, sponsor);
+          shirt.map.wrapS = T.RepeatWrapping; // 뒤쪽 이음매에서 u가 1을 넘는다
+          shirt.map.needsUpdate = true;
           kitCache.set(key, {
-            shirt: tinted("LightBrown", kit.shirt, 0.85),
-            shorts: tinted("LightBlue", kit.shorts, 0.85),
+            shirt,
+            shorts: own(new T.MeshStandardMaterial({ map: shortsTexture(kit), roughness: 0.82 })),
             boot: tinted("Red_Dark", bootColor, 0.35),
             sole: tinted("White", "#e5e7e2", 0.6),
-            socks: own(new T.MeshStandardMaterial({ color: kit.socks, roughness: 0.85 })),
+            socks: own(new T.MeshStandardMaterial({ map: sockTexture(kit), roughness: 0.9 })),
           });
         }
         return kitCache.get(key);
       };
+      // 반바지: 옆선 줄(보조색), 허리 밴드, 왼쪽 앞 작은 번호 자리, 원단 질감
+      function shortsTexture(kit) {
+        const map = texture(256, 128, (c, w, h) => {
+          c.fillStyle = kit.shorts; c.fillRect(0, 0, w, h);
+          c.fillStyle = kit.shirt2 || "#ffffff";
+          for (const u of [0.25, 0.75]) c.fillRect(u * w - 5, 0, 10, h);
+          c.fillStyle = "rgba(0,0,0,0.28)"; c.fillRect(0, 0, w, h * 0.12);   // 허리 밴드 (위 = v 1)
+          c.fillStyle = "rgba(255,255,255,0.12)"; c.fillRect(0, h * 0.92, w, h * 0.08); // 밑단
+          for (let y = 0; y < h; y += 2) for (let x = (y / 2) % 2 * 2; x < w; x += 4) { c.fillStyle = "rgba(0,0,0,0.06)"; c.fillRect(x, y, 2, 2); }
+        });
+        map.wrapS = T.RepeatWrapping;
+        return map;
+      }
+      // 양말: 위쪽에 보조색 띠 두 줄, 세로 골지
+      function sockTexture(kit) {
+        return texture(128, 128, (c, w, h) => {
+          c.fillStyle = kit.socks; c.fillRect(0, 0, w, h);
+          c.fillStyle = kit.shirt2 || "#ffffff";
+          c.fillRect(0, h * 0.08, w, h * 0.07);
+          c.fillRect(0, h * 0.2, w, h * 0.04);
+          for (let x = 0; x < w; x += 4) { c.fillStyle = "rgba(0,0,0,0.1)"; c.fillRect(x, 0, 2, h); }
+        });
+      }
       const sockGeo = own(new T.CylinderGeometry(0.052, 0.045, 0.3, 12, 1, true));
       const commits = [];
       for (const fig of figures) {
@@ -738,9 +828,10 @@
         const model = T.SkeletonUtils.clone(gltf.scene);
         const kit = p.role === "GK" ? game.kits[p.team === "home" ? "myGk" : "oppGk"] : p.colors;
         const boot = ["#1f2329", "#f2f2ee", "#e8502b", "#2563eb", "#facc15"][(p.slotIdx * 7 + (p.team === "home" ? 0 : 2)) % 5];
-        const mats = kitMats(kit, boot);
-        const skin = tinted("Skin", p.skin, 0.6);
-        const skinDark = tinted("Skin_Darker", new T.Color(p.skin).multiplyScalar(0.82), 0.6);
+        const official = p.team === "ref";
+        const mats = kitMats(kit, boot, p.role === "GK" || official, !official);
+        const skin = tinted("Skin", p.skin, 0.52);
+        const skinDark = tinted("Skin_Darker", new T.Color(p.skin).multiplyScalar(0.82), 0.55);
         const hair = tinted("Hair", p.hair, 0.9);
         const brows = tinted("Eyebrows", p.hair, 0.9);
         // 머리 3종 중 하나 (심판은 첫 번째)
@@ -905,6 +996,7 @@
     loadSkinned();
 
     function render() {
+      adaptQuality();
       const b = game.ball;
       const first = lastTime < 0;
       const elapsed = first ? 1 : Math.min(0.12, game.time - lastTime);
@@ -1116,7 +1208,7 @@
         }
         // 실사 모형에 섞을 비율: 클립에 없는 동작일수록 기본 인형의 관절 자세를 따른다.
         fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slide, dive, jp, fallen, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
-        fig.wArm = Math.min(1, Math.max(dive, jp, fallen, fig.cheer, holding, hips, fig.overhead, bc, fig.shield, slide, fig.ready, kicking * 0.8, windingUp * 0.8));
+        fig.wArm = Math.min(1, Math.max(dive, jp, fallen, fig.cheer, holding, fig.overhead, bc, fig.shield, slide, fig.ready, kicking * 0.8, windingUp * 0.8));
         fig.wSpine = Math.min(1, Math.max(slide, dive, fallen, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch));
         root.updateMatrixWorld(true);
         if (fig.sk) driveSkinned(fig, animDt);
@@ -1185,7 +1277,7 @@
         projected.set(x, z, -y).project(camera);
         return { x: (projected.x + 1) / 2 * viewW, y: (1 - projected.y) / 2 * viewH, visible: Math.abs(projected.z) < 1 };
       },
-      resize(w,h){ viewW=w; viewH=h; renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.65)); renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); },
+      resize(w,h){ viewW=w; viewH=h; renderer.setPixelRatio(perf.ratio); renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); },
       dispose(){ disposed = true; for(const {batch} of batches) batch.dispose(); blobs.dispose(); resources.forEach(r=>r.dispose()); renderer.dispose(); renderer.forceContextLoss(); }
     };
   }

@@ -871,3 +871,23 @@ body.is-manager-mode .arc-career-fab {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+
+/* ── 휴대폰 화면 배치 ─────────────────────────────────────── */
+/* 가로로 눕힌 휴대폰(낮은 화면): 선수 카드는 숨기고 미니맵만 작게 왼쪽 위로, 해설 자막은 위쪽 가운데로 */
+@media (pointer: coarse) and (max-height: 520px), (max-height: 430px) {
+  .arc-hud { top: 64px; bottom: auto; left: 12px; }
+  .arc-hud-left { display: none; }
+  .arc-hud-right { display: block; }
+  #arc-radar { width: 118px; height: 75px; }
+  .arc-comm { top: 12px; bottom: auto; font-size: 12.5px; max-width: min(420px, calc(100% - 420px)); }
+  .arc-scoreboard { top: 8px; left: 8px; }
+  .arc-topbar { top: 8px; right: 8px; }
+}
+/* 세로 휴대폰: 해설 자막은 점수판 아래, 선수 카드는 작게 */
+@media (pointer: coarse) and (orientation: portrait), (max-width: 520px) {
+  .arc-comm { top: 112px; bottom: auto; font-size: 12.5px; }
+  .arc-hud-left { min-width: 0; padding: 6px 8px; }
+  .arc-hud-left .arc-bar-row:last-child { display: none; }
+}
+/* 전체 화면에서는 안전 영역(노치)만큼 띄운다 */
+.arc-overlay:fullscreen { padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) 0 env(safe-area-inset-left, 0); }
