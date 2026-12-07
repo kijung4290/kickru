@@ -959,18 +959,19 @@
       const forwardWeight = isThrough(type) ? 5 : 2;
       let score = (dx / d) * forward * (aimLength > 0.3 ? 0.6 : forwardWeight);
       if (aimLength > 0.3) {
-        // 노린 방향 ±60° 안의 동료에게만 보낸다. 그 밖의 동료는 크게 감점해서,
+        // 노린 방향 ±70° 안의 동료에게만 보낸다. 그 밖의 동료는 크게 감점해서,
         // 콘 안에 아무도 없을 때만 각도가 가장 가까운 동료가 고른다 (빈 공간으로는 보내지 않는다).
+        // 콘 안에서는 각도보다 패스 길이 열렸는지를 더 크게 본다.
         const cos = (dx * aim.x + dy * aim.y) / (d * aimLength);
-        score += aim.soft ? cos * 7 - (cos < 0.5 ? 6 : 0) : cos * 14 - (cos < 0.5 ? 30 : 0);
+        score += aim.soft ? cos * 7 - (cos < 0.5 ? 6 : 0) : cos * 9 - (cos < 0.34 ? 30 : 0);
       }
-      score -= Math.abs(d - ideal) * 0.09;
+      score -= Math.abs(d - ideal) * (aimLength > 0.3 ? 0.06 : 0.09);
       if (mate.role === "ATT") score += 0.7;
       if (mate.role === "DEF") score -= 0.8;
       if (mate.isFocus) score += 3.2;
       // 패스 길목: 공보다 상대가 먼저 닿을 수 있는 자리가 있으면 크게 감점한다.
       // (공은 평균 14m/s, 상대는 반응 0.25초 뒤 자기 속도로 달려온다고 본다)
-      let marked = Infinity, risk = 0;
+      let marked = Infinity, risk = 0, blocked = false;
       for (const opp of game.players) {
         if (opp.team === p.team) continue;
         marked = Math.min(marked, dist(opp.x, opp.y, mate.x, mate.y));
@@ -978,13 +979,15 @@
         const t = ((opp.x - p.x) * dx + (opp.y - p.y) * dy) / (d * d);
         if (t < 0.05 || t > 1) continue;
         const lane = dist(p.x + dx * t, p.y + dy * t, opp.x, opp.y);
+        if (lane < 0.9 && t > 0.08 && t < 0.92) blocked = true; // 상대가 패스 길 위에 서 있다
         const ballTime = (d * t) / 14;
         const oppTime = 0.25 + lane / opp.speed;
         if (oppTime < ballTime) risk = Math.max(risk, 5);
         else if (lane < 2.4) risk = Math.max(risk, 1.6);
       }
-      // 사용자가 방향을 골랐으면 그 선택을 존중해 위험 감점을 줄인다.
-      score -= aimLength > 0.3 && !aim.soft ? risk * 0.35 : risk;
+      score -= risk;
+      // 사용자 패스: 길이 막힌 동료보다는 방향이 조금 달라도 열린 동료에게 보낸다.
+      if (blocked && aimLength > 0.3) score -= 35;
       if (marked < 1.8) score -= 1.5; // 받을 동료에게 상대가 바짝 붙어 있으면 감점
       if (score > bestScore) {
         bestScore = score;
@@ -1027,6 +1030,7 @@
     b.owner = null;
     b.lastTouch = p;
     b.passFrom = b.passTarget = null;
+    b.assist = false;
     b.noPickup = 0.13;
     b.x = p.x + dx / length * 0.46;
     b.y = p.y + dy / length * 0.46;
@@ -1095,6 +1099,8 @@
     if (b.owner !== p) return;
     const mate = requestedTarget || pickPassTarget(p, type, aim, power);
     const { tx, ty } = passAimPoint(p, type, mate, aim, power);
+    // 어시스트 패스: 사용자가 찬 패스는 동료에게 닿도록 도와준다 (빠른 땅볼, 상대가 끊기 어려움, 첫 터치 안정).
+    const assisted = p === game.controlled && p.team === "home" && !!mate;
     const dx = tx - p.x, dy = ty - p.y;
     const length = Math.hypot(dx, dy);
     if (length < 0.1) return;
@@ -1113,9 +1119,11 @@
       speed = clamp(length / ((lift + fall) / GRAVITY), 2, 30);
     } else {
       // 땅볼 패스: 세게 찰수록 빠르게 도착한다. 아주 세게 찬 패스(80% 이상)는 살짝 튀며 간다.
-      const arrive = power == null ? (isThrough(type) ? 5.6 : 5) : 3.5 + power * 7.5;
+      const arrive = assisted
+        ? (power == null ? 7.5 : 6.5 + power * 5)
+        : power == null ? (isThrough(type) ? 5.6 : 5) : 3.5 + power * 7.5;
       speed = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * length);
-      if (power != null && power > 0.8) lift = (power - 0.8) * 6;
+      if (!assisted && power != null && power > 0.8) lift = (power - 0.8) * 6;
     }
     // 상대 박스 안으로 띄우면 크로스, 그 밖 로빙은 로빙 동작
     const kind = !isLobbed(type) ? "pass" : Math.abs(tx - dirOf(p.team) * HALF_L) < 18 ? "cross" : "lob";
@@ -1125,6 +1133,8 @@
     else if (length > 32) narrate(`${p.name}의 롱패스.`);
     b.passFrom = p;
     b.passTarget = mate && { player: mate, x: tx, y: ty };
+    b.assist = assisted;
+    if (assisted) b.hard = false;
     p.passes++;
     if (p.team === "home") game.stats.passesMy++;
     else game.stats.passesOpp++;
@@ -2952,11 +2962,15 @@
 
     if (b.noPickup <= 0) {
       let best = null;
-      let bestD = 1.4;
+      let bestD = Infinity;
+      // 어시스트 패스: 상대는 공 바로 옆(0.5m)까지 와야 끊을 수 있고, 노린 동료는 1.9m 안이면 받아 낸다.
+      const shielded = b.assist && b.passFrom && b.passTarget && speed > 3.5;
       for (const p of game.players) {
         if (b.passFrom === p && speed > 1.5) continue;
         const d = dist(p.x, p.y, b.x, b.y);
-        if (d < bestD && b.z < 0.95) {
+        if (shielded && p.team !== b.passFrom.team && d > 0.5) continue;
+        const reach = b.assist && b.passTarget?.player === p ? 1.9 : 1.4;
+        if (d < reach && d < bestD && b.z < 0.95) {
           bestD = d;
           best = p;
         }
@@ -2996,6 +3010,7 @@
         if (!fromMate) game.passStreak[best.team === "home" ? "away" : "home"] = 0;
         // 감독 모드의 조작 전환은 monHasBall이 맡는다. 선수 모드는 늘 내 선수만 조작한다.
         monHasBall(best);
+        b.assist = false;
         b.passFrom = null;
       }
     }

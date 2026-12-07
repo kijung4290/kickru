@@ -1,10 +1,10 @@
-const CACHE_NAME = "kickru-edition-v21";
+const CACHE_NAME = "kickru-edition-v22";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
-      cache.addAll(["./", "./index.html", "./editor.css", "./editor.js", "./manager.css?v=6", "./manager.js?v=7", "./save-manager.js", "./arcade.css?v=7", "./arcade.js?v=15", "./stadium.js?v=14", "./vendor/three/three.min.js", "./vendor/three/BufferGeometryUtils.js", "./vendor/three/GLTFLoader.js", "./vendor/three/SkeletonUtils.js", "./match-crowd.webp", "./manifest.webmanifest"]).catch(() => {})
+      cache.addAll(["./", "./index.html", "./editor.css", "./editor.js", "./manager.css?v=6", "./manager.js?v=7", "./save-manager.js", "./arcade.css?v=7", "./arcade.js?v=16", "./stadium.js?v=14", "./vendor/three/three.min.js", "./vendor/three/BufferGeometryUtils.js", "./vendor/three/GLTFLoader.js", "./vendor/three/SkeletonUtils.js", "./match-crowd.webp", "./manifest.webmanifest"]).catch(() => {})
     )
   );
 });
