@@ -874,11 +874,13 @@
     }
   }
 
-  function kickBall(p, dx, dy, speed, lift, spin = 0) {
+  // force(0~1): 얼마나 세게 찼는지. 킥 동작의 크기와 화면 흔들림에 쓴다.
+  function kickBall(p, dx, dy, speed, lift, spin = 0, force = 0.5) {
     const b = game.ball;
     const length = Math.hypot(dx, dy) || 1;
     p.heading = Math.atan2(dy, dx);
     p.kick = 0.32;
+    p.kickPower = force;
     b.owner = null;
     b.lastTouch = p;
     b.passFrom = b.passTarget = null;
@@ -893,6 +895,7 @@
     b.chip = false;
     b.keeperRead = false;
     b.pendingSave = null;
+    b.hard = force > 0.75;
   }
 
   function doPass(p, type = "short", requestedTarget = null, aim, power = null) {
@@ -918,17 +921,21 @@
     const length = Math.hypot(dx, dy);
     if (length < 0.1) return;
     let speed, lift = 0;
-    if (type === "lob") {
-      speed = clamp(length * 0.52, 11, 24);
-      lift = clamp(GRAVITY * length / (2 * speed), 3, 11);
-    } else if (type === "lobthrough") {
-      speed = clamp(length * 0.62, 12, 25);
-      lift = clamp(GRAVITY * length / (2 * speed), 2.5, 8);
+    const force = power ?? 0.4;
+    if (isLobbed(type)) {
+      // 띄우는 패스: 세게 찰수록 높이(정점) 올라간다. 정점 높이로 체공 시간을 정하고, 목표에 떨어지게 앞으로의 속도를 맞춘다.
+      const apex = type === "lob"
+        ? clamp(length * 0.12, 2.2, 7) + force * 2.5
+        : clamp(length * 0.07, 1.4, 4) + force * 1.2;
+      lift = Math.sqrt(2 * GRAVITY * apex);
+      speed = clamp(length / (2 * lift / GRAVITY), 2, 30);
     } else {
-      const arrive = isThrough(type) ? 4 + (power ?? 0.4) * 4 : 5;
+      // 땅볼 패스: 세게 찰수록 빠르게 도착한다. 아주 세게 찬 패스(80% 이상)는 살짝 튀며 간다.
+      const arrive = power == null ? (isThrough(type) ? 5.6 : 5) : 3.5 + power * 7.5;
       speed = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * length);
+      if (power != null && power > 0.8) lift = (power - 0.8) * 6;
     }
-    kickBall(p, dx, dy, speed, lift);
+    kickBall(p, dx, dy, speed, lift, 0, force * 0.8);
     b.passFrom = p;
     b.passTarget = mate && { player: mate, x: tx, y: ty };
     p.passes++;
@@ -1002,7 +1009,7 @@
     p.skillReadyAt = game.time + info.dur + 0.45;
     if (type === "knockon") {
       // 공을 6~7m 앞으로 툭 차 놓고 전력으로 따라간다.
-      kickBall(p, il > 0.3 ? input.x : fx, il > 0.3 ? input.y : fy, 9.5, 0);
+      kickBall(p, il > 0.3 ? input.x : fx, il > 0.3 ? input.y : fy, 9.5, 0, 0, 0.3);
       p.kick = 0.2;
       b.noPickup = 0.28;
       p.burstUntil = game.time + 0.9;
@@ -1089,6 +1096,7 @@
       ? Math.atan2(input.y, input.x)
       : p.heading + (Math.random() < 0.5 ? 1 : -1) * Math.PI * 0.55;
     p.kick = 0.14;
+    p.kickPower = 0.3;
     p.heading = turn;
     p.vx = Math.cos(turn) * 3;
     p.vy = Math.sin(turn) * 3;
@@ -1130,19 +1138,33 @@
   function shootBall(p, power, curved = false, chip = false) {
     const goalX = p.team === "home" ? HALF_L : -HALF_L;
     const aim = p === game.controlled ? readMoveInput().y : 0;
-    const aimY = clamp(aim * 2.6 + p.y * 0.1 + rand(-1.7, 1.7) * (1.05 - power * 0.3), -3.25, 3.25);
+    const goalDist = Math.hypot(goalX - p.x, p.y);
+    // 정확도: 능력치가 낮고, 멀고, 세게 찰수록 노린 곳에서 벗어난다 (골대 밖으로 나갈 수도 있다).
+    const shaky = (1.25 - p.ovr / 100) * (0.6 + goalDist / 30);
+    const aimY = clamp(aim * 2.6 + p.y * 0.1, -3.2, 3.2) + rand(-1, 1) * shaky * (0.6 + power * 0.9);
     const dx = goalX - p.x;
     const dy = aimY - p.y;
     if (chip) {
       // 칩슛: 골라인 1.5m 뒤에 떨어지도록 높이 띄운다.
       const range = Math.hypot(dx, dy) + 1.5;
       const speed = clamp(range * 0.55 + power * 2, 10, 21);
-      kickBall(p, dx, dy, speed, clamp(GRAVITY * range / (2 * speed), 4, 10));
+      kickBall(p, dx, dy, speed, clamp(GRAVITY * range / (2 * speed), 4, 10), 0, 0.45);
       game.ball.chip = true;
     } else {
-      const spd = 21 + power * 15 + p.ovr * 0.06;
+      const speed = (14 + power * 19 + p.ovr * 0.05) * (curved ? 0.86 : 1);
       const spin = curved ? Math.sign(dx) * Math.sign(aimY - p.y || 1) * 6 : 0;
-      kickBall(p, dx, dy - spin * 0.55, spd * (curved ? 0.9 : 1), 1.1 + power * 2.2, spin);
+      // 골라인에서의 높이: 약하게 = 낮게 깔리는 슛, 세게 = 높게 뜨는 슛.
+      let height = 0.3 + power * 1.35;
+      // 게이지 85%를 넘기면 공이 떠서 크로스바(2.44m)를 넘길 수 있다. 멀고 능력치가 낮을수록 더 뜬다.
+      if (power > 0.85) height += (power - 0.85) / 0.15 * rand(0.2, 1.5) * (1.3 - p.ovr / 100) * (0.7 + goalDist / 25);
+      if (curved) height = Math.min(height, 1.8) + 0.2;
+      const flight = Math.hypot(dx, dy) / speed;
+      const needed = (height - 0.11 + 0.5 * GRAVITY * flight * flight) / flight;
+      // 멀리서 약하게 찬 슛은 포물선 대신 낮게 튀며 굴러간다 (정점을 노린 높이 +1m로 제한).
+      const lift = clamp(Math.min(needed, Math.sqrt(2 * GRAVITY * (Math.max(height, 0.5) + 1))), 0.3, 9);
+      kickBall(p, dx, dy - spin * 0.55, speed, lift, spin, power);
+      // 아주 세게 찬 슛은 화면이 살짝 흔들린다.
+      if (power > 0.75 && p.team === "home") game.shake = { t: game.time, amp: (power - 0.75) * 0.6 };
     }
     p.shots++;
     if (p.team === "home") game.stats.shotsMy++;
@@ -1284,7 +1306,7 @@
     game.passCharge = game.passPreview = null;
     stopActions();
     // 공은 바로 멈추지 않고 골망 안으로 들어가 출렁이게 한다.
-    game.netHit = { side: Math.sign(b.x), y: b.y, z: b.z, t: game.time };
+    game.netHit = { side: Math.sign(b.x), y: b.y, z: b.z, t: game.time, power: clamp(Math.hypot(b.vx, b.vy) / 25, 0.4, 1.4) };
     b.vx *= 0.45;
     b.vy *= 0.45;
     b.vz = Math.min(b.vz, 1.5);
@@ -1497,7 +1519,7 @@
     const range = dGoal < 12 ? 0.92 : dGoal < 18 ? 0.72 : dGoal < 24 ? 0.42 : dGoal < 30 ? 0.14 : 0;
     const angle = clamp(1 - Math.abs(p.y) / (Math.abs(goalX - p.x) + 4), 0.15, 1);
     if (Math.random() < range * angle) {
-      shootBall(p, clamp(rand(0.5, 0.95) + (dGoal - 15) * 0.01, 0.45, 1));
+      shootBall(p, clamp(rand(0.55, 0.84) + (dGoal - 15) * 0.006, 0.5, 0.9));
       return;
     }
     const attackingHalf = p.x * (p.team === "home" ? 1 : -1) > 0;
@@ -1886,6 +1908,28 @@
         if (d < bestD && b.z < 0.95) {
           bestD = d;
           best = p;
+        }
+      }
+      // 빠른 공 받기: 받는 선수 기준 상대 속도가 빠를수록, 능력치가 낮을수록 첫 터치가 길어진다.
+      // 세게 찬 공(75% 이상·슛)이거나 노린 선수가 아닌 선수가 가로챌 때만 놓칠 수 있다. 떨어지는 공은 받기 쉽다.
+      const rel = best ? Math.hypot(b.vx - best.vx, b.vy - best.vy) * (b.z > 0.3 && b.vz < 0 ? 0.6 : 1) : 0;
+      const intended = best && b.passTarget?.player === best;
+      if (best && rel > 13 && (b.hard || !intended)) {
+        const control = clamp(1.6 - rel / 18 + (best.ovr - 70) * 0.01 + (best.role === "GK" ? 0.25 : 0), 0.2, 1);
+        if (Math.random() > control) {
+          // 공은 오던 방향으로 힘이 죽은 채 흘러간다.
+          const keep = 0.3;
+          b.vx = b.vx * keep + rand(-1.5, 1.5);
+          b.vy = b.vy * keep + rand(-1.5, 1.5);
+          b.vz = Math.min(2.5, speed * 0.08);
+          b.noPickup = 0.3;
+          b.lastTouch = best;
+          b.passFrom = null;
+          b.passTarget = null;
+          b.keeperRead = false; // 튕겨 나간 공도 골키퍼가 다시 판단한다.
+          b.hard = false;
+          if (best.team === "home") game.events.push({ minute: Math.round(game.clock), text: `${best.name}의 첫 터치가 길었습니다.` });
+          best = null;
         }
       }
       if (best) {
@@ -2551,6 +2595,7 @@
     tag.classList.toggle("is-focus", p === game.focus);
     tag.classList.toggle("is-charging", gauge >= 0);
     tag.classList.toggle("is-shot", game.charging);
+    tag.classList.toggle("is-over", game.charging && game.charge >= 0.85); // 공이 뜰 수 있는 구간
     dom.tagFill.style.width = `${Math.round(Math.max(0, gauge) * 100)}%`;
   }
 
@@ -2637,7 +2682,7 @@
   function updatePowerBar() {
     if (!dom) return;
     dom.power.style.width = `${Math.round(game.charge * 100)}%`;
-    dom.power.style.background = game.charge > 0.75 ? "#f97316" : "#38bdf8";
+    dom.power.style.background = game.charge >= 0.85 ? "#ef4444" : game.charge > 0.6 ? "#f97316" : "#38bdf8";
   }
 
   let radarCtx = null;

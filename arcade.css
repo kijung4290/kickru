@@ -602,7 +602,16 @@ body.is-arcade-open {
 }
 
 .arc-tag.is-shot .arc-tag-gauge i {
-  background: linear-gradient(90deg, #fde047, #f97316 70%, #ef4444);
+  background: linear-gradient(90deg, #fde047, #f97316);
+}
+
+.arc-tag.is-over .arc-tag-gauge i {
+  background: #ef4444;
+}
+
+/* 슛 게이지 85% 이상은 공이 뜰 수 있는 구간: 바탕에 빨간 띠로 표시 */
+.arc-tag.is-shot .arc-tag-gauge {
+  background: linear-gradient(90deg, rgba(10, 16, 26, 0.75) 85%, rgba(239, 68, 68, 0.45) 85%);
 }
 
 .arc-final {

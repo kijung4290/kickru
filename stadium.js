@@ -359,7 +359,7 @@
           continue;
         }
         const line = n.dir*52.5, hz = -hit.y, hh = Math.min(2.2, Math.max(0.3, hit.z));
-        const amp = 0.65*Math.exp(-age*2.4)*Math.cos(age*12);
+        const amp = 0.65*(hit.power ?? 1)*Math.exp(-age*2.4)*Math.cos(age*12);
         const pos = attr.array, base = n.base;
         for (let i=0;i<base.length;i+=3) {
           const depth = Math.abs(base[i]-line)/1.85;
@@ -413,6 +413,13 @@
         camera.updateProjectionMatrix();
       }
       camera.position.copy(eye);
+      const shake = game.shake ? game.time - game.shake.t : Infinity;
+      if (shake < 0.35) {
+        const a = game.shake.amp * Math.exp(-shake * 10);
+        camera.position.x += Math.sin(shake * 95) * a;
+        camera.position.y += Math.cos(shake * 77) * a * 0.6;
+        camera.position.z += Math.sin(shake * 83 + 1) * a; // 선수 뒤 시점에서도 보이게
+      }
       camera.lookAt(target);
       // 카메라가 가까운 쪽 관중석 뒤에 있을 때만 그 관중석을 숨긴다.
       stands[2].visible = view === "pro";
@@ -460,7 +467,8 @@
         const back = kicking * (kp < 0.3 ? kp / 0.3 : Math.max(0, 1 - (kp - 0.3) / 0.15));
         const strike = kicking * (kp > 0.3 ? Math.sin(Math.min(1, (kp - 0.3) / 0.4) * Math.PI / 2) * (1 - Math.max(0, kp - 0.75) * 1.6) : 0);
         const windingUp = game.charging && p === game.controlled ? game.charge : 0;
-        const legBack = Math.max(back, windingUp);
+        const force = 0.65 + (p.kickPower ?? 0.5) * 0.7;
+        const legBack = Math.max(back * force, windingUp);
         const busy = Math.max(slide, dive, kicking, windingUp * 0.6);
         const gait = legRun * (1 - busy) * (1 - jockey * 0.45) * (1 - fig.cheer * 0.2);
 
@@ -502,7 +510,7 @@
           let hipX = -swing - crouch * 0.38;
           let kneeX = 0.06 + flex + crouch * 0.72;
           if (kickLeg) {
-            hipX += legBack * 0.62 - strike * 1.45 - tackle * 0.85;
+            hipX += legBack * 0.62 - strike * 1.45 * force - tackle * 0.85;
             kneeX += legBack * 1.25 - strike * 0.2;
           } else if (kicking || windingUp) {
             kneeX += 0.22; // 디딤발은 살짝 굽힌다.
