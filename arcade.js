@@ -28,6 +28,7 @@
         <b>공격</b> S 패스 · W 스루 · A 로빙/크로스 (길게 누를수록 멀리) · D 슛 (길게 = 강하게)<br>
         Z+D 감아차기 · Q+D 칩슛 · Q+W 로빙 스루 · 슛 모으는 중 S 페이크<br>
         <b>개인기 X</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · E+X+옆 마르세유 턴<br>
+        공이 나에게 오는 중에 S·W·A·D를 미리 누르면 받자마자 원터치 패스·슛<br>
         Q+X +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 D 발리/헤딩/오버헤드킥<br>
         <b>수비</b> S 선수 변경 · D 태클 (길게 = 압박) · A 슬라이딩 · Q 협력 수비
       `,
@@ -45,6 +46,7 @@
         <b>공격</b> J 패스 · L 스루 · I 로빙/크로스 (길게 누를수록 멀리) · K 슛 (길게 = 강하게)<br>
         U+K 감아차기 · O+K 칩슛 · O+L 로빙 스루 · 슛 모으는 중 J 페이크<br>
         <b>개인기 H</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · Shift+H+옆 마르세유 턴<br>
+        공이 나에게 오는 중에 J·L·I·K를 미리 누르면 받자마자 원터치 패스·슛<br>
         O+H +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 K 발리/헤딩/오버헤드킥<br>
         <b>수비</b> J 선수 변경 · K 태클 (길게 = 압박) · I 슬라이딩 · O 협력 수비
       `,
@@ -391,6 +393,7 @@
     ball.chip = false;
     g.charging = false;
     g.passCharge = g.passPreview = null;
+    g.queued = null;
     g.callPressUntil = 0;
     g.switchSkip = [];
     g.receiveInput = null;
@@ -693,6 +696,10 @@
   }
 
   // 키보드와 터치가 같은 동작 함수를 쓴다.
+  function passTypeOf(action) {
+    return action === "pass" ? "short" : action === "lob" ? "lob" : held("mod") ? "lobthrough" : "through";
+  }
+
   function pressAction(action) {
     if (!game || game.state !== "play" || game.paused) return;
     const player = game.controlled;
@@ -705,10 +712,11 @@
       if (onBall && game.charging) {
         fakeShot(player);
       } else if (onBall) {
-        const type = action === "pass" ? "short"
-          : action === "lob" ? "lob"
-          : held("mod") ? "lobthrough" : "through";
-        game.passCharge = { key: action, type, start: game.time, power: 0 };
+        game.passCharge = { key: action, type: passTypeOf(action), start: game.time, power: 0 };
+        game.nextPreview = 0;
+      } else if (!owner && game.ball.passTarget?.player === player) {
+        // 나에게 오는 공: 지금 눌러 두면 받는 순간 원터치 패스.
+        game.passCharge = { key: action, type: passTypeOf(action), start: game.time, power: 0, queued: true };
         game.nextPreview = 0;
       } else if (mateHasBall) {
         if (action !== "lob") userPass(action === "pass" ? "short" : "through");
@@ -722,6 +730,7 @@
       const upright = player.stun <= 0 && player.fall <= 0 && player.dive <= 0;
       if (!owner && b.z >= 1.25 && b.z < 2.7 && dist(player.x, player.y, b.x, b.y) < 1.6) { if (upright) aerialShot(player); }
       else if (onBall || (!owner && canShoot(player))) startCharge();
+      else if (!owner && b.passTarget?.player === player) startCharge(true); // 받는 순간 원터치 슛
       else if (!mateHasBall) doTackle(player, false);
     } else if (action === "skill" && onBall) {
       doSkill(player, readMoveInput(), isSprinting(), held("mod"));
@@ -836,6 +845,7 @@
     game.charging = false;
     game.passCharge = game.passPreview = null;
     game.switchedAt = game.time;
+    game.queued = null;
     game.switchSkip = []; // 자동 전환 뒤 S를 눌러도 지난 순환 기록에 막히지 않게 한다.
     game.receiveInput = null;
     updateHUD(true);
@@ -881,9 +891,10 @@
       const forwardWeight = isThrough(type) ? 5 : 2;
       let score = (dx / d) * forward * (aimLength > 0.3 ? 0.6 : forwardWeight);
       if (aimLength > 0.3) {
-        // 방향키를 누른 쪽의 동료에게 보낸다 (FIFA식 방향 패스).
+        // 노린 방향 ±60° 안의 동료에게만 보낸다. 그 밖의 동료는 크게 감점해서,
+        // 콘 안에 아무도 없을 때만 각도가 가장 가까운 동료가 고른다 (빈 공간으로는 보내지 않는다).
         const cos = (dx * aim.x + dy * aim.y) / (d * aimLength);
-        score += cos * 10 - (cos < 0.4 ? 8 : 0);
+        score += aim.soft ? cos * 7 - (cos < 0.5 ? 6 : 0) : cos * 14 - (cos < 0.5 ? 30 : 0);
       }
       score -= Math.abs(d - ideal) * 0.09;
       if (mate.role === "ATT") score += 0.7;
@@ -905,7 +916,7 @@
         else if (lane < 2.4) risk = Math.max(risk, 1.6);
       }
       // 사용자가 방향을 골랐으면 그 선택을 존중해 위험 감점을 줄인다.
-      score -= aimLength > 0.3 ? risk * 0.35 : risk;
+      score -= aimLength > 0.3 && !aim.soft ? risk * 0.35 : risk;
       if (marked < 1.8) score -= 1.5; // 받을 동료에게 상대가 바짝 붙어 있으면 감점
       if (score > bestScore) {
         bestScore = score;
@@ -963,7 +974,25 @@
     const mate = requestedTarget || pickPassTarget(p, type, aim, power);
     const forward = p.team === "home" ? 1 : -1;
     const ax = aim?.x || 0, ay = aim?.y || 0;
-    const lead = isThrough(type) ? 0.75 : 0.24;
+    // 공이 날아가는 시간 동안 동료가 움직일 거리만큼 앞에 보낸다 (두 번 계산해 앞당긴 거리까지 반영).
+    const flightTime = (x, y) => {
+      const L = dist(p.x, p.y, x, y);
+      const force = power ?? 0.4;
+      if (isLobbed(type)) {
+        const apex = type === "lob" ? clamp(L * 0.12, 2.2, 7) + force * 2.5 : clamp(L * 0.07, 1.4, 4) + force * 1.2;
+        return clamp(2 * Math.sqrt(2 * GRAVITY * apex) / GRAVITY, 0.3, 3);
+      }
+      const arrive = power == null ? (isThrough(type) ? 5.6 : 5) : 3.5 + power * 7.5;
+      const v0 = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * L);
+      return clamp((v0 - arrive) / BALL_ROLL_DECEL, 0.15, 3);
+    };
+    let lead = 0;
+    if (mate) {
+      lead = flightTime(mate.x, mate.y);
+      lead = flightTime(mate.x + mate.vx * lead, mate.y + mate.vy * lead);
+      const sp = Math.hypot(mate.vx, mate.vy);
+      if (sp * lead > 7) lead = 7 / sp;
+    }
     // 스루 패스는 받는 선수가 뛰어갈 공간(전방 + 방향키 쪽)에 찔러 준다.
     let runX = 0, runY = 0;
     if (isThrough(type)) {
@@ -1028,6 +1057,18 @@
     if (best && best !== current && (!current || dist(current.x, current.y, x, y) > bestD + 4)) setControlled(best);
   }
 
+  // 사용자 패스 방향: 방향키를 누르면 그쪽. 안 누르면 뛰는 중엔 뛰는 방향, 서 있으면 바라보는 쪽.
+  // 원터치(oneTouch)는 공을 받으려고 패스한 쪽을 보고 있으므로 공격 방향을 쓴다.
+  // soft: 방향키 없이 정한 방향이라 콘 밖의 더 좋은 동료도 고를 수 있게 한다.
+  function userAim(p, oneTouch = false) {
+    const input = readMoveInput();
+    if (Math.hypot(input.x, input.y) > 0.3) return input;
+    if (oneTouch) return { x: p.team === "home" ? 1 : -1, y: 0, soft: true };
+    const sp = Math.hypot(p.vx, p.vy);
+    if (sp > 1.5) return { x: p.vx / sp, y: p.vy / sp, soft: true };
+    return { x: Math.cos(p.heading), y: Math.sin(p.heading), soft: true };
+  }
+
   function passPower(pc) {
     return clamp((game.time - pc.start) / 0.8, 0, 1);
   }
@@ -1037,10 +1078,16 @@
     if (!pc || pc.key !== key) return;
     game.passCharge = game.passPreview = null;
     const p = game.controlled;
-    if (game.state !== "play" || game.paused || game.ball.owner !== p) return;
+    if (game.state !== "play" || game.paused) return;
     // 짧게 톡 치면 자동 거리, 길게 누를수록 멀리 보낸다.
     const power = passPower(pc);
-    doPass(p, pc.type, null, readMoveInput(), power < 0.12 ? null : power);
+    if (pc.queued && game.ball.owner !== p) {
+      // 공이 오는 중에 미리 누른 패스: 받는 순간 원터치로 보낸다.
+      if (!game.ball.owner && game.ball.passTarget?.player === p) game.queued = { kind: "pass", type: pc.type, power: power < 0.12 ? null : power, until: game.time + 4 };
+      return;
+    }
+    if (game.ball.owner !== p) return;
+    doPass(p, pc.type, null, userAim(p), power < 0.12 ? null : power);
   }
 
   /* ─────────────────────────── 개인기 ─────────────────────────── */
@@ -1237,8 +1284,9 @@
     return b.owner === p || (!b.owner && b.z < 1.25 && dist(p.x, p.y, b.x, b.y) < 1.3);
   }
 
-  function startCharge() {
-    if (game.state !== "play" || game.paused || !canShoot(game.controlled)) return;
+  function startCharge(queued = false) {
+    if (game.state !== "play" || game.paused || (!queued && !canShoot(game.controlled))) return;
+    game.chargeQueued = queued;
     game.charging = true;
     game.chargeStart = game.time;
     game.charge = 0.2;
@@ -1250,7 +1298,24 @@
     const power = clamp(game.charge, 0.22, 1);
     game.charge = 0;
     const p = game.controlled;
-    if (game.state === "play" && !game.paused && canShoot(p)) shootBall(p, power, curved, chip);
+    if (game.state !== "play" || game.paused) return;
+    if (canShoot(p)) shootBall(p, power, curved, chip);
+    else if (game.chargeQueued && !game.ball.owner && game.ball.passTarget?.player === p) game.queued = { kind: "shot", power, curved, chip, until: game.time + 4 };
+  }
+
+  // 미리 입력한 원터치 동작을 공을 받은 순간 실행한다.
+  function runQueued(p) {
+    const q = game.queued;
+    game.queued = null;
+    if (!q || game.time > q.until) return;
+    if (q.kind === "shot") {
+      shootBall(p, q.power, q.curved, q.chip);
+      const last = game.events[game.events.length - 1];
+      if (last) last.text = `${p.name}의 원터치 슛!`;
+    } else {
+      doPass(p, q.type, null, userAim(p, true), q.power);
+      if (p.team === "home") game.events.push({ minute: Math.round(game.clock), text: `${p.name}의 원터치 패스.` });
+    }
   }
 
   function shootBall(p, power, curved = false, chip = false) {
@@ -1452,7 +1517,7 @@
       return;
     }
     // 헤딩 패스: 가까운 동료에게 떨궈 준다. 없으면 앞으로 툭 떨어뜨린다.
-    const mate = pickPassTarget(p, "short", user ? readMoveInput() : { x: dir, y: 0 });
+    const mate = pickPassTarget(p, "short", user ? userAim(p, true) : { x: dir, y: 0 });
     if (mate && dist(p.x, p.y, mate.x, mate.y) < 20) {
       const dx = mate.x - p.x, dy = mate.y - p.y;
       const l = Math.hypot(dx, dy);
@@ -1550,7 +1615,9 @@
     }
     if (teams.size > 1) game.events.push({ minute: Math.round(game.clock), text: `공중볼 경합에서 ${winner.name} 승리!` });
     const user = winner === game.controlled;
-    const intent = user ? (held("shoot") ? "shot" : held("pass") || held("through") || held("lob") ? "pass" : "auto") : "auto";
+    let intent = user ? (held("shoot") ? "shot" : held("pass") || held("through") || held("lob") ? "pass" : "auto") : "auto";
+    const queuedHeader = user && game.queued && intent === "auto";
+    if (queuedHeader) intent = game.queued.kind === "shot" ? "shot" : "pass";
     const intended = b.passTarget?.player === winner;
     // 빠른 공(슛 등)은 받는 선수 기준 상대 속도가 클수록 머리·가슴으로 다 막지 못한다: 그냥 지나가거나 굴절된다.
     const rel = Math.hypot(b.vx - winner.vx, b.vy - winner.vy);
@@ -1582,6 +1649,7 @@
       const opp = nearestOpponent(winner);
       if (!opp || dist(opp.x, opp.y, winner.x, winner.y) > 2.5) return;
     }
+    if (queuedHeader) game.queued = null; // 실제로 머리에 맞힐 때 미리 입력을 쓴다.
     headBall(winner, intent);
   }
 
@@ -1589,6 +1657,9 @@
   function stopActions() {
     for (const p of game.players) p.skill = null;
     game.ball.pendingSave = null;
+    game.queued = null;
+    game.passCharge = game.passPreview = null;
+    game.chargeQueued = false;
   }
 
   function setDead(type, duration, x, y, team) {
@@ -2084,11 +2155,14 @@
       }
 
       if (p === controlled) {
+        if (game.queued && b.owner === p) runQueued(p);
         const incoming = !b.owner && b.passTarget?.player === p;
         const ri = game.receiveInput;
         // 패스할 때 누르던 키에서 바뀌면 그때부터 사용자가 직접 움직인다.
         if (ri && (!incoming || Math.abs(ri.x - input.x) > 0.01 || Math.abs(ri.y - input.y) > 0.01)) game.receiveInput = null;
-        const moving = !!(input.x || input.y) && !game.receiveInput;
+        // 원터치를 미리 입력했으면 방향키는 패스 방향으로만 쓰고, 선수는 계속 공을 받으러 간다.
+        const aiming = incoming && (game.queued || game.passCharge?.queued || (game.charging && game.chargeQueued));
+        const moving = !!(input.x || input.y) && !game.receiveInput && !aiming;
         const guarding = held("protect");
         const sprintKey = isSprinting() && p.stamina > 6;
         const carrier = b.owner && b.owner.team !== p.team ? b.owner : null;
@@ -2104,7 +2178,7 @@
           gap = Math.hypot(dx, dy);
         }
         // 압박 중 상대 옆에 붙어 멈춰 있을 때는 질주로 치지 않아 체력이 줄지 않는다.
-        const sprint = sprintKey && (moving || gap > 0.3) && !guarding;
+        const sprint = sprintKey && (moving || gap > 0.3 || aiming) && !guarding;
         let vx, vy;
         if (pressing) {
           const k = gap > 0.3 ? Math.min(p.speed * (sprint ? 1.22 : 0.98) / gap, 3) : 0;
@@ -2117,7 +2191,7 @@
         } else if (!moving && incoming) {
           // 방향키를 안 누르고 있으면 나에게 오는 패스를 받으러 알아서 달려간다.
           const spot = receiveSpot(b);
-          ({ vx, vy } = seekVelocity(p, spot.x, spot.y, p.speed));
+          ({ vx, vy } = seekVelocity(p, spot.x, spot.y, p.speed * (sprint ? 1.28 : 1)));
         } else {
           const burst = (game.time < (p.burstUntil || 0) ? 1.12 : 1) * (p.holding ? 0.6 : 1);
           const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * (b.owner === p ? 0.91 : 1) * burst;
@@ -2416,16 +2490,21 @@
     if (game.charging) {
       game.charge = clamp((game.time - game.chargeStart) / 0.85, 0.2, 1);
     }
+    // 미리 입력 취소: 시간 초과, 다른 선수가 공을 잡음, 공이 더 이상 나에게 오지 않음
+    const comingToMe = (b) => b.owner === game.controlled || (!b.owner && b.passTarget?.player === game.controlled);
+    if (game.queued && (game.time > game.queued.until || !comingToMe(game.ball))) game.queued = null;
+    if (game.passCharge?.queued && !comingToMe(game.ball)) game.passCharge = game.passPreview = null;
     const pc = game.passCharge;
     if (pc) {
-      if (game.ball.owner !== game.controlled || game.state !== "play") {
+      const lost = pc.queued ? game.ball.owner && game.ball.owner !== game.controlled : game.ball.owner !== game.controlled;
+      if (lost || game.state !== "play") {
         game.passCharge = game.passPreview = null;
       } else {
         pc.power = passPower(pc);
         // 받을 동료 미리보기는 0.1초마다만 다시 계산한다.
         if (game.time >= game.nextPreview) {
           game.nextPreview = game.time + 0.1;
-          game.passPreview = pickPassTarget(game.controlled, pc.type, readMoveInput(), pc.power < 0.12 ? null : pc.power);
+          game.passPreview = pickPassTarget(game.controlled, pc.type, userAim(game.controlled), pc.power < 0.12 ? null : pc.power);
         }
       }
     }
@@ -2933,7 +3012,7 @@
 
     // 주변 선수 이름 (볼 소유자 / 내 선수)
     if ((p === game.controlled || p === game.focus || p === game.ball.owner) && h > 14) {
-      const label = shorten(p.name, 8);
+      const label = shorten(p.name, 8) + (p === game.controlled && game.queued ? " · 원터치" : "");
       ctx.font = `800 ${Math.max(7, h * 0.135)}px Pretendard, sans-serif`;
       const tw = ctx.measureText(label).width;
       const pad = h * 0.05;
@@ -3023,9 +3102,10 @@
     }
     tag.hidden = false;
     tag.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -100%)`;
-    if (tag.dataset.id !== p.id) {
-      tag.dataset.id = p.id;
-      dom.tagName.textContent = shorten(p.name, 9);
+    const label = shorten(p.name, 9) + (game.queued ? " · 원터치" : "");
+    if (tag.dataset.label !== label) {
+      tag.dataset.label = label;
+      dom.tagName.textContent = label;
     }
     tag.classList.toggle("is-focus", p === game.focus);
     tag.classList.toggle("is-charging", gauge >= 0);
