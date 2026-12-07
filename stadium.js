@@ -192,6 +192,47 @@
       nets.push({ dir, geometry: net, base: Float32Array.from(vertices), moved: false });
     }
 
+    // 코너 깃발: 바람에 흔들린다.
+    const flags = [];
+    const poleGeo = own(new T.CylinderGeometry(0.025,0.025,1.5,6));
+    const flagMat = own(new T.MeshStandardMaterial({ color: 0xfacc15, side: T.DoubleSide, roughness: 0.7 }));
+    for (const sx of [-1,1]) for (const sz of [-1,1]) {
+      const pole = new T.Mesh(poleGeo, white);
+      pole.position.set(sx*52.5, 0.75, sz*34);
+      scene.add(pole);
+      const pivot = new T.Group();
+      pivot.position.set(sx*52.5, 1.32, sz*34);
+      const cloth = new T.Mesh(plane, flagMat);
+      cloth.scale.set(0.45, 0.32, 1);
+      cloth.position.x = 0.23;
+      pivot.add(cloth);
+      scene.add(pivot);
+      flags.push(pivot);
+    }
+    // 조명탑: 네 귀퉁이에 높은 기둥과 조명판.
+    // 조명판 18칸을 한 장의 그림으로 그려 그리기 횟수를 줄인다.
+    const lightPanel = basic({ map: texture(256, 128, (c) => {
+      c.fillStyle = "#3b4650"; c.fillRect(0, 0, 256, 128);
+      for (let r = 0; r < 3; r++) for (let k = 0; k < 6; k++) {
+        const x = 8 + k * 41, y = 8 + r * 40;
+        const g = c.createRadialGradient(x + 17, y + 16, 2, x + 17, y + 16, 22);
+        g.addColorStop(0, "#ffffff"); g.addColorStop(1, "#fff4c8");
+        c.fillStyle = g; c.fillRect(x, y, 34, 32);
+      }
+    }) });
+    for (const sx of [-1,1]) for (const sz of [-1,1]) {
+      const tower = new T.Group();
+      tower.position.set(sx*66, 0, sz*50);
+      scene.add(tower);
+      mesh(box, steel, 0, 19, 0, 1, 38, 1, tower);
+      const head = new T.Group();
+      head.position.set(0, 38.5, 0);
+      tower.add(head);
+      tower.updateMatrixWorld(true);
+      head.lookAt(0, 8, 0); // 조명판이 경기장 가운데를 비추게 한다.
+      mesh(plane, lightPanel, 0, 0, 0.26, 8, 4.2, 1, head);
+    }
+
     // A shared articulated rig. Instance each shape across both teams to bound draw calls.
     const jersey = own(new T.LatheGeometry([[.18,0],[.193,.07],[.171,.2],[.226,.38],[.233,.44],[.105,.50]].map(([r,y])=>new T.Vector2(r,y)),18));
     const tapered = own(new T.CylinderGeometry(0.92,0.7,1,12));
@@ -207,7 +248,7 @@
       parts.get(geometry).push({node,color});
       return node;
     }
-    const figures = game.players.map(p => {
+    const figures = [...game.players, ...(game.officials || [])].map(p => {
       const root = new T.Group();
       const body = joint(root,0,0.9,0);
       const kit = p.role==="GK" ? game.kits[p.team==="home"?"myGk":"oppGk"] : p.colors;
@@ -216,7 +257,12 @@
       part(body,sphere,p.skin,0,.54,0,.077,.11,.076);
       const neck = joint(body,0,.54,0);
       part(neck,sphere,p.skin,0,.148,.014,.106,.145,.103);
-      part(neck,sphere,p.hair,0,.218,-.004,.11,.089,.108);
+      // 머리 모양: 0 보통 · 1 짧게 깎은 머리 · 2 볼륨 있는 머리 · 3 뒤로 기른 머리
+      const style = p.team === "ref" ? 0 : (p.slotIdx * 3 + (p.team === "home" ? 1 : 2)) % 4;
+      if (style === 1) part(neck,sphere,p.hair,0,.205,-.004,.108,.07,.106);
+      else if (style === 2) part(neck,sphere,p.hair,0,.232,-.01,.118,.108,.116);
+      else part(neck,sphere,p.hair,0,.218,-.004,.11,.089,.108);
+      if (style === 3) part(neck,sphere,p.hair,0,.13,-.07,.1,.13,.06);
       part(neck,sphere,p.skin,0,.151,.103,.029,.034,.027);
       part(body,sphere,kit.shirt2,0,.53,0,.104,.023,.080);
       part(body,sphere,kit.shirt2,-.085,.397,.116,.027,.031,.014);
@@ -224,11 +270,14 @@
         part(neck,sphere,p.skin,side*.104,.142,.005,.021,.034,.019);
         part(neck,sphere,p.hair,side*.042,.171,.102,.014,.006,.006);
       }
-      const digits=texture(64,64,(c,w,h)=>{
-        c.font="bold 52px Arial"; c.textAlign="center"; c.fillStyle=kit.num; c.fillText(String(p.num),w/2,52);
-      });
-      const number=mesh(plane,basic({map:digits,transparent:true,depthWrite:false}),0,.35,-.158,.25,.24,1,body);
-      number.rotation.y=Math.PI;
+      // 등번호 (심판은 없음)
+      if (p.team !== "ref") {
+        const digits=texture(64,64,(c,w,h)=>{
+          c.font="bold 52px Arial"; c.textAlign="center"; c.fillStyle=kit.num; c.fillText(String(p.num),w/2,52);
+        });
+        const number=mesh(plane,basic({map:digits,transparent:true,depthWrite:false}),0,.35,-.158,.25,.24,1,body);
+        number.rotation.y=Math.PI;
+      }
       scene.add(root);
       const limbs=[-1,1].map(sign=>{
         const hip=joint(body,.102*sign,0,0), knee=joint(hip,0,-.416,0);
@@ -245,10 +294,15 @@
         part(arm,sphere,p.skin,0,-.194,0,.056,.107,.06);
         part(elbow,sphere,p.skin,0,-.114,0,.05,.144,.053);
         part(elbow,sphere,p.role==="GK"?"#e6e8d9":p.skin,0,-.25,.005,.047,.065,.045);
+        // 부심은 오른손에 깃발을 든다.
+        if (p.role === "AR" && sign === -1) {
+          part(elbow,box,"#e5e7eb",0,-.36,.02,.018,.32,.018);
+          part(elbow,box,"#facc15",0,-.44,.11,.012,.16,.2);
+        }
         return {hip,knee,arm,elbow,sign};
       });
       root.rotation.y=p.facing*Math.PI/2;
-      return {p,root,body,neck,limbs,ready:0,cheer:0,overhead:0,yaw:root.rotation.y};
+      return {p,root,body,neck,limbs,ready:0,cheer:0,overhead:0,shield:0,idleT:0,yaw:root.rotation.y};
     });
     const batches=[];
     const fabric=paint(0xffffff);
@@ -433,7 +487,9 @@
       const dead = game.state === "dead" ? game.dead : null;
       for (const fig of figures) {
         const { p, root, body, neck, limbs } = fig;
-        root.position.set(p.x, 0, -p.y);
+        // 점프: 0.6초 동안 jumpTop 높이까지 뛰었다 내려온다.
+        const jp = p.jump > 0 ? Math.sin(Math.PI * (1 - p.jump / 0.6)) : 0;
+        root.position.set(p.x, jp * (p.jumpTop || 0.4), -p.y);
         const angle = p.heading + Math.PI / 2 - fig.yaw;
         const yaw = Math.atan2(Math.sin(angle), Math.cos(angle));
         fig.yaw += yaw * Math.min(1, elapsed * (p.kick > 0 || p.skill ? 27 : 16));
@@ -459,7 +515,22 @@
         fig.cheer = ease(fig.cheer, (cheerKind ? 1 : 0) - fig.cheer);
         const throwing = dead?.type === "throwin" && dead.thrower === p ? 1 : 0;
         fig.overhead = ease(fig.overhead, throwing - fig.overhead);
-        const crouch = Math.max(jockey, fig.ready * 0.8);
+        fig.shield = ease(fig.shield, (p.shielding ? 1 : 0) - fig.shield);
+        const crouch = Math.max(jockey, fig.ready * 0.8, fig.shield * 0.45);
+        // 헤딩(고개를 앞으로 튕김)·가슴 트래핑(가슴을 내밂)·오버헤드킥·넘어짐 진행도
+        const hd = p.header > 0 ? Math.sin(Math.PI * (1 - p.header / 0.35)) : 0;
+        const ch = p.chest > 0 ? Math.sin(Math.PI * (1 - p.chest / 0.42)) : 0;
+        const bc = p.bicycle > 0 ? Math.sin(Math.PI * (1 - p.bicycle / 0.8)) : 0;
+        const fu = p.fall > 0 ? 1 - p.fall / (p.fallDur || 1) : 0;
+        const fallen = p.fall > 0 ? Math.min(1, fu / 0.18) * Math.min(1, (1 - fu) / 0.35) : 0;
+        // 공에서 멀리 떨어져 한동안 서 있으면 허리에 손을 얹는다.
+        const far = Math.hypot(b.x - p.x, b.y - p.y) > 22;
+        fig.idleT = speed < 0.3 && far && !crouch && game.state === "play" && p.role !== "GK" ? fig.idleT + elapsed : 0;
+        const hips = Math.min(1, Math.max(0, (fig.idleT - 2.2) / 0.6));
+        const kneeSlide = cheerKind === "kneeslide" && dead.timer < 2.1 ? fig.cheer : 0;
+        const cheerJump = cheerKind === "jump" ? fig.cheer * Math.abs(Math.sin(game.time * 7)) : 0;
+        root.position.y += cheerJump * 0.32 + bc * 0.45;
+        const holding = p.holding ? 1 : 0;
 
         // 킥: 뒤로 빼기(0~0.3) → 임팩트(0.3~0.55) → 팔로스루. 주발(p.foot)로 찬다.
         const kp = p.kick > 0 ? 1 - p.kick / 0.32 : 1;
@@ -484,17 +555,26 @@
         body.position.x = (p.diveDir || 1) * dive * 0.55;
         // 엉덩이와 어깨가 반대로 비틀린다.
         body.rotation.y = Math.sin(phase) * 0.1 * gait;
+        body.rotation.x += hd * 0.28 - ch * 0.45 - bc * 2.3 + fallen * 1.35 - kneeSlide * 0.4 - fig.shield * 0.1;
+        body.position.y += -fallen * 0.6 - kneeSlide * 0.42;
+        // 발리: 차는 발 반대쪽으로 몸을 기울인다.
+        if (p.kickHigh > 0 && kicking) body.rotation.z += (p.foot || -1) * 0.4 * strike * Math.min(1, p.kickHigh);
 
         // 고개는 공을 본다 (몸 방향 기준 ±63°). 공을 몰 때는 살짝 숙여 발밑을 본다.
         const faceAngle = fig.yaw - Math.PI / 2;
         const toBall = Math.atan2(b.y - p.y, b.x - p.x) - faceAngle;
         const look = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(toBall), Math.cos(toBall))));
         neck.rotation.y += (look * (1 - dive) - neck.rotation.y) * Math.min(1, elapsed * 8);
-        neck.rotation.x = (b.owner === p ? 0.28 * (1 - sprint) : 0) - fig.cheer * 0.25;
+        neck.rotation.x = (b.owner === p ? 0.28 * (1 - sprint) : 0) - fig.cheer * 0.25 + hd * 0.55 + ch * 0.35 - kneeSlide * 0.4 - fallen * 0.4;
 
         const stepover = sk?.type === "stepover" ? Math.sin(Math.PI * ((su * 2) % 1)) : 0;
         const stepLeg = su < 0.5 ? sk?.side : -(sk?.side || 1);
         const drag = sk?.type === "dragback" ? Math.sin(Math.PI * su) : 0;
+        const elastico = sk?.type === "elastico" ? Math.sin(Math.PI * 2 * su) : 0;
+        const rainbow = sk?.type === "rainbow" ? Math.sin(Math.PI * su) : 0;
+        const cruyff = sk?.type === "cruyff" ? Math.sin(Math.PI * su) : 0;
+        const flick = sk?.type === "flickup" ? Math.sin(Math.PI * su) : 0;
+        body.rotation.x += rainbow * 0.2;
         if (sk?.type === "stepover") body.rotation.z += (su < 0.5 ? 1 : -1) * (sk.side || 1) * 0.22 * stepover;
         body.rotation.x -= drag * 0.2;
         body.position.y -= (stepover + drag) * 0.05;
@@ -519,8 +599,26 @@
           if (!kickLeg) kneeX += slide * 0.62;
           hipX -= overLeg * 0.45 + dragLeg * (su < 0.5 ? 0.55 : -0.2);
           kneeX += overLeg * 0.5 + dragLeg * 0.15;
+          let hipZ = sign * (0.04 + dive * 0.25 + crouch * 0.1 + overLeg * 0.55);
+          if (kickLeg) {
+            // 플립플랩(바깥→안), 레인보우(뒤꿈치로 차올림), 크루이프(디딤발 뒤로 끌기), 공 띄우기(발등으로 툭)
+            hipZ += sign * elastico * 0.6;
+            kneeX += Math.abs(elastico) * 0.35 + rainbow * 1.9 + flick * 0.2;
+            hipX += rainbow * 0.7 - cruyff * 0.6 - flick * 0.9;
+            hipZ -= sign * cruyff * 0.5;
+            // 발리는 차는 다리를 공 높이까지 든다.
+            if (p.kickHigh > 0) hipX -= strike * Math.min(1.2, p.kickHigh * 1.1);
+            // 오버헤드킥: 차는 다리를 머리 위로 차올린다.
+            hipX -= bc * 2.7;
+          } else {
+            kneeX += rainbow * 0.3;
+            hipX -= bc * 1.2;
+          }
+          // 점프하면 무릎을 접고, 넘어지면 무릎이 굽고, 무릎 슬라이딩은 두 무릎을 꿇는다.
+          kneeX += jp * 0.85 + fallen * 0.5 + kneeSlide * 1.7;
+          hipX += -jp * 0.35 - kneeSlide * 0.1;
           hip.rotation.x = hipX;
-          hip.rotation.z = sign * (0.04 + dive * 0.25 + crouch * 0.1 + overLeg * 0.55);
+          hip.rotation.z = hipZ;
           knee.rotation.x = Math.max(0, kneeX);
 
           // 팔: 다리와 반대로 흔들고, 뛸수록 팔꿈치를 90°까지 굽혀 힘차게 흔든다.
@@ -534,9 +632,24 @@
           // 세리머니: 득점자는 비행기 팔, 동료는 두 팔을 번쩍.
           if (cheerKind === "plane") { armZ += sign * fig.cheer * 1.3; armX *= 1 - fig.cheer; elbowX *= 1 - fig.cheer; }
           else if (cheerKind === "fists") { armX -= fig.cheer * 2.7; elbowX -= fig.cheer * 0.4; }
+          else if (cheerKind === "jump") { armX -= fig.cheer * 2.7; elbowX -= fig.cheer * 0.3; }
+          else if (cheerKind === "kneeslide") { armZ += sign * fig.cheer * 1.5; armX -= kneeSlide * 0.7; elbowX *= 1 - fig.cheer; }
           // 스로인: 공을 머리 위로 든다.
           armX -= fig.overhead * 2.75;
           elbowX -= fig.overhead * 0.7;
+          // 점프·헤딩 경합은 팔을 들어 균형을 잡고, 가슴 트래핑은 팔을 벌린다.
+          armX -= jp * 1.3;
+          armZ += sign * (jp * 0.35 + ch * 0.75 + bc * 1.2 + fig.shield * 0.75);
+          // 넘어질 때는 팔을 앞으로 뻗어 짚는다.
+          armX -= fallen * 1.5;
+          // 공을 잡은 골키퍼는 두 팔로 공을 가슴에 안는다.
+          if (holding) { armX = -1.05; armZ = sign * 0.12; elbowX = -1.0; }
+          // 허리에 손
+          if (hips) {
+            armX += (0.3 - armX) * hips;
+            armZ += (sign * 0.85 - armZ) * hips;
+            elbowX += (-2.0 - elbowX) * hips;
+          }
           arm.rotation.x = armX;
           arm.rotation.z = armZ;
           elbow.rotation.x = elbowX;
@@ -592,6 +705,7 @@
         const t = (b.vz + Math.sqrt(Math.max(0, b.vz * b.vz + 2 * 9.81 * (b.z - 0.11)))) / 9.81;
         landing.position.set(b.x + b.vx * t, 0.035, -(b.y + b.vy * t));
       }
+      flags.forEach((flag, i) => { flag.rotation.y = Math.sin(game.time * 2.6 + i * 1.7) * 0.45 + 0.3; });
       updateTrail(b);
       rippleNets();
       aimCamera(elapsed, first);
