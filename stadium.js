@@ -20,22 +20,125 @@
     gltf.userData.kickruPrepared = true;
     const U = window.THREE.BufferGeometryUtils;
     const done = new Map();
+    const headOf = (o) => { for (let n = o.parent; n; n = n.parent) if (/^Head_[ABC]$/.test(n.name)) return n; return null; };
     gltf.scene.traverse((o) => {
-      if (!o.isSkinnedMesh || o.material.name === "Eye") return;
+      if (!o.isSkinnedMesh) return;
+      if (o.material.name === "Eye") {
+        if (!done.has(o.geometry)) done.set(o.geometry, eyeUV(o.geometry.clone()));
+        o.geometry = done.get(o.geometry);
+        return;
+      }
       if (!done.has(o.geometry)) {
+        const name = o.material.name, head = headOf(o);
         let g = o.geometry.clone();
         g.deleteAttribute("normal");
         g = U.mergeVertices(g, 1e-4);
+        // 얼굴과 머리카락은 로우폴리 각이 가장 눈에 띄므로 한 단계 잘게 나눠 둥글게 다듬는다.
+        if ((name === "Skin" && head) || name === "Hair") g = subdivideSmooth(g, name === "Hair" ? 2 : 1);
         g.computeVertexNormals();
-        if (o.material.name === "LightBrown" || o.material.name === "LightBlue") g = wrapAroundUV(g);
+        if (name === "LightBrown" || name === "LightBlue" || name === "Hair") g = wrapAroundUV(g);
+        if (name === "Skin" && head) {
+          // 얼굴 무늬를 그릴 자리: 정면이 텍스처 가운데(u 0.5). 눈 높이는 같은 머리의 눈 메시로 잰다.
+          g = wrapAroundUV(g, 0.5);
+          let eye = null;
+          head.traverse((m) => { if (m.isMesh && m.material.name === "Eye") eye = m; });
+          g.computeBoundingBox();
+          const y0 = g.boundingBox.min.y, span = g.boundingBox.max.y - y0;
+          let eyeY = y0 + span * 0.55;
+          let eyeX = 0.033, eyeW = 0.026;
+          if (eye) {
+            const eb = eye.geometry.boundingBox || (eye.geometry.computeBoundingBox(), eye.geometry.boundingBox);
+            eyeY = (eb.min.y + eb.max.y) / 2;
+            const half = (eb.max.x - eb.min.x) / 2;
+            eyeW = Math.min(0.03, half * 0.62);
+            eyeX = half - eyeW / 2;
+          }
+          const radius = (g.boundingBox.max.x - g.boundingBox.min.x) / 2;
+          g.userData.face = { head: head.name, eyeV: (eyeY - y0) / span, span, eyeX, eyeW, radius };
+        }
         done.set(o.geometry, g);
       }
       o.geometry = done.get(o.geometry);
     });
   }
+  // 눈 UV: 두 눈이 한 메시라 x의 절댓값으로 눈마다 안쪽(0) → 바깥쪽(1)을 잰다 (왼눈은 거울상).
+  function eyeUV(g) {
+    const pos = g.attributes.position;
+    g.computeBoundingBox();
+    const bb = g.boundingBox;
+    let inner = Infinity;
+    for (let i = 0; i < pos.count; i++) inner = Math.min(inner, Math.abs(pos.getX(i)));
+    const outer = Math.max(Math.abs(bb.min.x), Math.abs(bb.max.x));
+    const uv = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      uv[i * 2] = (Math.abs(pos.getX(i)) - inner) / (outer - inner || 1);
+      uv[i * 2 + 1] = (pos.getY(i) - bb.min.y) / (bb.max.y - bb.min.y || 1);
+    }
+    g.setAttribute("uv", new window.THREE.BufferAttribute(uv, 2));
+    return g;
+  }
+  // 한 단계 세분(삼각형 하나 → 넷) + Taubin 다듬기. 가장자리(목 구멍 등 열린 테두리)는 움직이지 않아
+  // 몸과의 이음매가 벌어지지 않는다. 뼈 가중치는 두 끝점의 값을 섞어 상위 넷만 남긴다.
+  function subdivideSmooth(geometry, iterations = 3) {
+    const T = window.THREE;
+    const pos = geometry.attributes.position, si = geometry.attributes.skinIndex, sw = geometry.attributes.skinWeight;
+    const index = geometry.index ? Array.from(geometry.index.array) : [...Array(pos.count).keys()];
+    const P = [], SI = [], SW = [];
+    for (let i = 0; i < pos.count; i++) {
+      P.push([pos.getX(i), pos.getY(i), pos.getZ(i)]);
+      SI.push([si.getX(i), si.getY(i), si.getZ(i), si.getW(i)]);
+      SW.push([sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)]);
+    }
+    const edgeUse = new Map(), mids = new Map();
+    const key = (a, b) => (a < b ? a + "_" + b : b + "_" + a);
+    for (let t = 0; t < index.length; t += 3) for (const [a, b] of [[index[t], index[t + 1]], [index[t + 1], index[t + 2]], [index[t + 2], index[t]]]) edgeUse.set(key(a, b), (edgeUse.get(key(a, b)) || 0) + 1);
+    const mid = (a, b) => {
+      const k = key(a, b);
+      if (mids.has(k)) return mids.get(k);
+      const w = new Map();
+      for (const v of [a, b]) for (let j = 0; j < 4; j++) if (SW[v][j] > 0) w.set(SI[v][j], (w.get(SI[v][j]) || 0) + SW[v][j] / 2);
+      const top = [...w.entries()].sort((x, y) => y[1] - x[1]).slice(0, 4);
+      const sum = top.reduce((acc, e) => acc + e[1], 0) || 1;
+      P.push([(P[a][0] + P[b][0]) / 2, (P[a][1] + P[b][1]) / 2, (P[a][2] + P[b][2]) / 2]);
+      SI.push([0, 1, 2, 3].map((j) => (top[j] ? top[j][0] : 0)));
+      SW.push([0, 1, 2, 3].map((j) => (top[j] ? top[j][1] / sum : 0)));
+      mids.set(k, P.length - 1);
+      return P.length - 1;
+    };
+    const tris = [];
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t], b = index[t + 1], c = index[t + 2];
+      const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+      tris.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+    }
+    // 열린 테두리 점은 고정
+    const fixed = new Set();
+    for (const [k, n] of edgeUse) if (n === 1) { const [a, b] = k.split("_").map(Number); fixed.add(a); fixed.add(b); fixed.add(mids.get(k)); }
+    const nb = P.map(() => new Set());
+    for (let t = 0; t < tris.length; t += 3) for (const [a, b] of [[tris[t], tris[t + 1]], [tris[t + 1], tris[t + 2]], [tris[t + 2], tris[t]]]) { nb[a].add(b); nb[b].add(a); }
+    for (let it = 0; it < iterations; it++) {
+      for (const lambda of [0.5, -0.53]) {
+        const next = P.map((p, i) => {
+          if (fixed.has(i) || !nb[i].size) return p;
+          let x = 0, y = 0, z = 0;
+          for (const j of nb[i]) { x += P[j][0]; y += P[j][1]; z += P[j][2]; }
+          const n = nb[i].size;
+          return [p[0] + lambda * (x / n - p[0]), p[1] + lambda * (y / n - p[1]), p[2] + lambda * (z / n - p[2])];
+        });
+        for (let i = 0; i < P.length; i++) P[i] = next[i];
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(P.flat(), 3));
+    g.setAttribute("uv", new T.Float32BufferAttribute(new Float32Array(P.length * 2), 2));
+    g.setAttribute("skinIndex", new T.Uint16BufferAttribute(SI.flat(), 4));
+    g.setAttribute("skinWeight", new T.Float32BufferAttribute(SW.flat(), 4));
+    g.setIndex(tris);
+    return g;
+  }
   // 몸 둘레 각도 → u (정면 = 0, 오른쪽으로 갈수록 커짐), 높이 → v (아래 0 · 위 1).
   // 뒤쪽 이음매를 가로지르는 삼각형은 u에 1을 더해 텍스처 반복으로 이어 준다.
-  function wrapAroundUV(geometry) {
+  function wrapAroundUV(geometry, front = 0) {
     const g = geometry.toNonIndexed();
     const pos = g.attributes.position;
     g.computeBoundingBox();
@@ -44,7 +147,7 @@
     const cx = (g.boundingBox.min.x + g.boundingBox.max.x) / 2, cz = (g.boundingBox.min.z + g.boundingBox.max.z) / 2;
     const uv = new Float32Array(pos.count * 2);
     for (let i = 0; i < pos.count; i++) {
-      uv[i * 2] = (Math.atan2(pos.getX(i) - cx, pos.getZ(i) - cz) / (Math.PI * 2) + 1) % 1;
+      uv[i * 2] = (Math.atan2(pos.getX(i) - cx, pos.getZ(i) - cz) / (Math.PI * 2) + 1 + front) % 1;
       uv[i * 2 + 1] = (pos.getY(i) - y0) / span;
     }
     for (let i = 0; i < pos.count; i += 3) {
@@ -785,12 +888,14 @@
       const kitMats = (kit, bootColor, plain, sponsor) => {
         const key = [kit.shirt, kit.shirt2, kit.shorts, kit.socks, bootColor, plain, sponsor].join("|");
         if (!kitCache.has(key)) {
-          const shirt = kitMaterial(kit, plain, sponsor);
-          shirt.map.wrapS = T.RepeatWrapping; // 뒤쪽 이음매에서 u가 1을 넘는다
-          shirt.map.needsUpdate = true;
+          // 실사 모형 상의: 기본 인형과 같은 무늬 텍스처를 쓰되 원단 요철·반사광을 더한 별도 재질
+          const base = kitMaterial(kit, plain, sponsor);
+          base.map.wrapS = T.RepeatWrapping; // 뒤쪽 이음매에서 u가 1을 넘는다
+          base.map.needsUpdate = true;
+          const shirt = withEnv(own(new T.MeshStandardMaterial({ map: base.map, roughness: 0.78, normalMap: fabricNormal, normalScale: new T.Vector2(0.35, 0.35) })), 0.35);
           kitCache.set(key, {
             shirt,
-            shorts: own(new T.MeshStandardMaterial({ map: shortsTexture(kit), roughness: 0.82 })),
+            shorts: withEnv(own(new T.MeshStandardMaterial({ map: shortsTexture(kit), roughness: 0.7, normalMap: fabricNormal, normalScale: new T.Vector2(0.3, 0.3) })), 0.4),
             boot: tinted("Red_Dark", bootColor, 0.35),
             sole: tinted("White", "#e5e7e2", 0.6),
             socks: own(new T.MeshStandardMaterial({ map: sockTexture(kit), roughness: 0.9 })),
@@ -822,6 +927,117 @@
         });
       }
       const sockGeo = own(new T.CylinderGeometry(0.052, 0.045, 0.3, 12, 1, true));
+      // 선수 재질에만 쓰는 반사광: 하늘·조명탑·관중석·잔디 색을 흐리게 담은 환경맵
+      const envMap = (() => {
+        const env = new T.Scene();
+        const sky = new T.Mesh(new T.SphereGeometry(50, 32, 16), new T.MeshBasicMaterial({ side: T.BackSide, vertexColors: true }));
+        const col = [], top = new T.Color("#dbe9f5"), mid = new T.Color("#7c8a96"), low = new T.Color("#3d6b35");
+        const sp = sky.geometry.attributes.position;
+        for (let i = 0; i < sp.count; i++) { const h = sp.getY(i) / 50; const c = h > 0 ? mid.clone().lerp(top, h) : mid.clone().lerp(low, Math.min(1, -h * 3)); col.push(c.r, c.g, c.b); }
+        sky.geometry.setAttribute("color", new T.Float32BufferAttribute(col, 3));
+        env.add(sky);
+        for (let k = 0; k < 4; k++) { // 조명탑
+          const lamp = new T.Mesh(new T.PlaneGeometry(10, 5), new T.MeshBasicMaterial({ color: 0xffffff, side: T.DoubleSide }));
+          const a = Math.PI / 4 + k * Math.PI / 2;
+          lamp.position.set(Math.cos(a) * 40, 22, Math.sin(a) * 40);
+          lamp.lookAt(0, 0, 0);
+          env.add(lamp);
+        }
+        const pm = new T.PMREMGenerator(renderer);
+        const tex = own(pm.fromScene(env, 0.035).texture);
+        pm.dispose();
+        sky.geometry.dispose(); sky.material.dispose();
+        return tex;
+      })();
+      const withEnv = (m, k) => { m.envMap = envMap; m.envMapIntensity = k; m.needsUpdate = true; return m; };
+      // 원단 요철(노멀맵): 촘촘한 피케 조직
+      const fabricNormal = (() => {
+        const n = 64, hgt = new Float32Array(n * n);
+        for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) hgt[y * n + x] = Math.sin(x / n * Math.PI * 16) * Math.sin(y / n * Math.PI * 16) * 0.5 + Math.random() * 0.25;
+        const tex = texture(n, n, (c) => {
+          const img = c.createImageData(n, n);
+          for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+            const hx = hgt[y * n + (x + 1) % n] - hgt[y * n + (x + n - 1) % n], hy = hgt[((y + 1) % n) * n + x] - hgt[((y + n - 1) % n) * n + x];
+            const l = Math.hypot(hx, hy, 1);
+            const o = (y * n + x) * 4;
+            img.data[o] = (-hx / l * 0.5 + 0.5) * 255; img.data[o + 1] = (-hy / l * 0.5 + 0.5) * 255; img.data[o + 2] = (1 / l * 0.5 + 0.5) * 255; img.data[o + 3] = 255;
+          }
+          c.putImageData(img, 0, 0);
+        });
+        tex.colorSpace = T.NoColorSpace;
+        tex.wrapS = tex.wrapT = T.RepeatWrapping;
+        tex.repeat.set(26, 10);
+        return tex;
+      })();
+      // 얼굴 무늬 (피부색에 곱해짐): 피부 결, 볼 혈색, 눈가 그늘, 코 밑 그늘, 입술, (일부) 수염 자국
+      const faceTexCache = new Map();
+      function faceTexture(face, stubble) {
+        const key = face.head + stubble;
+        if (faceTexCache.has(key)) return faceTexCache.get(key);
+        const map = texture(512, 256, (c, w, h) => {
+          const r = face.radius || 0.1;
+          const px = w / (Math.PI * 2 * r), py = h / face.span; // 얼굴 정면 근처 m → 픽셀
+          const cx = w / 2, eyeY = (1 - face.eyeV) * h;
+          const X = (m) => cx + Math.asin(Math.max(-1, Math.min(1, m / r))) / (Math.PI * 2) * w, Y = (m) => eyeY + m * py; // 눈 기준 아래로 +m
+          c.fillStyle = "#ffffff"; c.fillRect(0, 0, w, h);
+          for (let i = 0; i < 9000; i++) { const g = 236 + Math.random() * 19; c.fillStyle = `rgba(${g},${g - 6},${g - 8},0.5)`; c.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5); }
+          const blob = (x, y, rx, ry, color) => { const gr = c.createRadialGradient(x, y, 0, x, y, Math.max(rx, ry)); gr.addColorStop(0, color); gr.addColorStop(1, "rgba(255,255,255,0)"); c.save(); c.translate(x, y); c.scale(rx / Math.max(rx, ry), ry / Math.max(rx, ry)); c.translate(-x, -y); c.fillStyle = gr; c.beginPath(); c.arc(x, y, Math.max(rx, ry), 0, Math.PI * 2); c.fill(); c.restore(); };
+          for (const sx of [-1, 1]) {
+            blob(X(sx * face.eyeX), Y(0.004), 0.024 * px, 0.015 * py, "rgba(140,95,85,0.26)");  // 눈가 그늘
+            blob(X(sx * 0.05), Y(0.042), 0.034 * px, 0.026 * py, "rgba(225,140,130,0.16)");  // 볼 혈색
+          }
+          blob(X(0), Y(0.05), 0.018 * px, 0.008 * py, "rgba(120,80,70,0.35)");          // 코 밑 그늘
+          if (stubble) { // 턱·인중 수염 자국: 옅게 번진 바탕 위에 아주 작은 점
+            blob(X(0), Y(0.1), 0.062 * px, 0.05 * py, "rgba(95,80,72,0.28)");
+            blob(X(0), Y(0.058), 0.026 * px, 0.007 * py, "rgba(95,80,72,0.3)");
+            c.fillStyle = "rgba(60,48,44,0.1)";
+            for (let i = 0; i < 2600; i++) {
+              const a = Math.random() * Math.PI, rr = Math.sqrt(Math.random());
+              c.fillRect(X(Math.cos(a) * 0.06 * rr), Y(0.068 + Math.sin(a) * 0.06 * rr), 1, 1);
+            }
+          }
+          // 입술
+          const my = Y(0.072);
+          c.fillStyle = "rgba(186,118,110,0.5)";
+          c.beginPath(); c.ellipse(X(0), my - 0.004 * py, 0.019 * px, 0.004 * py, 0, 0, Math.PI * 2); c.fill();
+          c.beginPath(); c.ellipse(X(0), my + 0.0045 * py, 0.017 * px, 0.0052 * py, 0, 0, Math.PI * 2); c.fill();
+          c.strokeStyle = "rgba(90,45,45,0.7)"; c.lineWidth = 1.4;
+          c.beginPath(); c.moveTo(X(-0.021), my); c.quadraticCurveTo(X(0), my + 0.0015 * py, X(0.021), my); c.stroke();
+        });
+        map.wrapS = T.RepeatWrapping;
+        faceTexCache.set(key, map);
+        return map;
+      }
+      // 눈 텍스처 (u: 코 쪽 0 → 바깥 1, v: 아래 0 → 위 1): 흰자 · 홍채 · 동공 · 반사광 · 윗눈꺼풀 그늘과 속눈썹 선
+      const eyeTexCache = new Map();
+      function eyeTexture(iris) {
+        if (eyeTexCache.has(iris)) return eyeTexCache.get(iris);
+        const map = texture(128, 64, (c, w, h) => {
+          c.fillStyle = "#e9e3dc"; c.fillRect(0, 0, w, h);
+          const sh = c.createRadialGradient(w * 0.45, h * 0.55, h * 0.2, w * 0.45, h * 0.55, w * 0.6);
+          sh.addColorStop(0, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(120,80,70,0.55)");
+          c.fillStyle = sh; c.fillRect(0, 0, w, h);
+          const ix = w * 0.42, iy = h * 0.5, ir = h * 0.42;
+          const ig = c.createRadialGradient(ix, iy, ir * 0.2, ix, iy, ir);
+          ig.addColorStop(0, iris); ig.addColorStop(0.85, iris); ig.addColorStop(1, "#140d09");
+          c.fillStyle = ig; c.beginPath(); c.arc(ix, iy, ir, 0, Math.PI * 2); c.fill();
+          c.fillStyle = "#070504"; c.beginPath(); c.arc(ix, iy, ir * 0.42, 0, Math.PI * 2); c.fill();
+          c.fillStyle = "rgba(255,255,255,0.9)"; c.beginPath(); c.arc(ix + ir * 0.35, iy - ir * 0.35, ir * 0.16, 0, Math.PI * 2); c.fill();
+          const lid = c.createLinearGradient(0, 0, 0, h * 0.45);
+          lid.addColorStop(0, "rgba(30,18,14,0.95)"); lid.addColorStop(0.35, "rgba(60,38,30,0.5)"); lid.addColorStop(1, "rgba(60,38,30,0)");
+          c.fillStyle = lid; c.fillRect(0, 0, w, h * 0.45);
+          c.fillStyle = "rgba(90,55,45,0.35)"; c.fillRect(0, h * 0.9, w, h * 0.1);
+        });
+        eyeTexCache.set(iris, map);
+        return map;
+      }
+      // 머리카락 결 (머리색에 곱해짐)
+      const hairTex = texture(256, 256, (c, w, h) => {
+        c.fillStyle = "#ffffff"; c.fillRect(0, 0, w, h);
+        for (let x = 0; x < w; x += 1) { const g = 150 + Math.random() * 105; c.fillStyle = `rgba(${g},${g},${g},0.55)`; c.fillRect(x, 0, 1, h); }
+        for (let i = 0; i < 1400; i++) { c.fillStyle = "rgba(40,30,25,0.18)"; c.fillRect(Math.random() * w, Math.random() * h, 1, 6 + Math.random() * 18); }
+      });
+      hairTex.wrapS = T.RepeatWrapping;
       const commits = [];
       for (const fig of figures) {
         const p = fig.p;
@@ -830,9 +1046,18 @@
         const boot = ["#1f2329", "#f2f2ee", "#e8502b", "#2563eb", "#facc15"][(p.slotIdx * 7 + (p.team === "home" ? 0 : 2)) % 5];
         const official = p.team === "ref";
         const mats = kitMats(kit, boot, p.role === "GK" || official, !official);
-        const skin = tinted("Skin", p.skin, 0.52);
+        const skin = withEnv(tinted("Skin", p.skin, 0.5), 0.45);
+        const stubble = p.team !== "ref" && (p.slotIdx * 7 + (p.team === "home" ? 1 : 4)) % 3 === 0;
+        const faceMats = new Map(); // 머리 종류별 얼굴 재질 (피부색 × 얼굴 무늬)
+        const faceMat = (face) => {
+          if (!faceMats.has(face.head)) { const m = skin.clone(); m.map = faceTexture(face, stubble); own(m); faceMats.set(face.head, m); }
+          return faceMats.get(face.head);
+        };
         const skinDark = tinted("Skin_Darker", new T.Color(p.skin).multiplyScalar(0.82), 0.55);
-        const hair = tinted("Hair", p.hair, 0.9);
+        const hair = withEnv(tinted("Hair", p.hair, 0.6), 0.5);
+        hair.map = hairTex;
+        const iris = ["#4a2f1f", "#3b2618", "#5b3a22", "#2f4a5a", "#4d5a3a"][(p.slotIdx * 3 + (p.team === "home" ? 0 : 2)) % 5];
+        const eyes = withEnv(own(new T.MeshStandardMaterial({ map: eyeTexture(iris), roughness: 0.18, metalness: 0 })), 0.6);
         const brows = tinted("Eyebrows", p.hair, 0.9);
         // 머리 3종 중 하나 (심판은 첫 번째)
         const head = p.team === "ref" ? 0 : (p.slotIdx * 5 + (p.team === "home" ? 0 : 1)) % 3;
@@ -843,7 +1068,7 @@
           o.frustumCulled = false;
           const n = o.material.name;
           o.material = n === "LightBrown" ? mats.shirt : n === "LightBlue" ? mats.shorts : n === "Red_Dark" ? mats.boot
-            : n === "White" ? mats.sole : n === "Skin" ? skin : n === "Skin_Darker" ? skinDark : n === "Hair" ? hair : n === "Eyebrows" ? brows : o.material;
+            : n === "White" ? mats.sole : n === "Eye" ? eyes : n === "Skin" ? (o.geometry.userData.face ? faceMat(o.geometry.userData.face) : skin) : n === "Skin_Darker" ? skinDark : n === "Hair" ? hair : n === "Eyebrows" ? brows : o.material;
         });
         // GLTFLoader는 이름의 "."을 지우므로 (LowerLeg.L → LowerLegL) 같은 방식으로 찾는다.
         const bone = (n) => model.getObjectByName(T.PropertyBinding.sanitizeNodeName(n));
@@ -854,6 +1079,7 @@
           upArm: { 1: bone("UpperArm.L"), [-1]: bone("UpperArm.R") }, lowArm: { 1: bone("LowerArm.L"), [-1]: bone("LowerArm.R") },
           wrist: { [-1]: bone("Wrist.R") },
         };
+        bones.head.scale.setScalar(0.88);
         // 양말: 정강이 뼈를 따라 무릎 아래부터 발목까지
         for (const s of [1, -1]) {
           const sock = new T.Mesh(sockGeo, mats.socks);
