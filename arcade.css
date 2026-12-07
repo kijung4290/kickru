@@ -422,6 +422,12 @@ body.is-arcade-open {
   background: rgba(76, 29, 149, 0.82);
 }
 
+.arc-tbtn.is-skill {
+  grid-column: span 2;
+  border-radius: 24px;
+  background: rgba(190, 18, 60, 0.82);
+}
+
 .arc-tbtn:active {
   transform: scale(0.94);
 }

@@ -214,14 +214,15 @@
       part(body,jersey,kit.shirt,0,.04,0,1,1,.72);
       part(body,sphere,kit.shorts,0,.015,0,.20,.13,.14);
       part(body,sphere,p.skin,0,.54,0,.077,.11,.076);
-      part(body,sphere,p.skin,0,.688,.014,.106,.145,.103);
-      part(body,sphere,p.hair,0,.758,-.004,.11,.089,.108);
-      part(body,sphere,p.skin,0,.691,.103,.029,.034,.027);
+      const neck = joint(body,0,.54,0);
+      part(neck,sphere,p.skin,0,.148,.014,.106,.145,.103);
+      part(neck,sphere,p.hair,0,.218,-.004,.11,.089,.108);
+      part(neck,sphere,p.skin,0,.151,.103,.029,.034,.027);
       part(body,sphere,kit.shirt2,0,.53,0,.104,.023,.080);
       part(body,sphere,kit.shirt2,-.085,.397,.116,.027,.031,.014);
       for (const side of [-1,1]) {
-        part(body,sphere,p.skin,side*.104,.682,.005,.021,.034,.019);
-        part(body,sphere,p.hair,side*.042,.711,.102,.014,.006,.006);
+        part(neck,sphere,p.skin,side*.104,.142,.005,.021,.034,.019);
+        part(neck,sphere,p.hair,side*.042,.171,.102,.014,.006,.006);
       }
       const digits=texture(64,64,(c,w,h)=>{
         c.font="bold 52px Arial"; c.textAlign="center"; c.fillStyle=kit.num; c.fillText(String(p.num),w/2,52);
@@ -247,7 +248,7 @@
         return {hip,knee,arm,elbow,sign};
       });
       root.rotation.y=p.facing*Math.PI/2;
-      return {p,root,body,limbs};
+      return {p,root,body,neck,limbs,ready:0,cheer:0,overhead:0,yaw:root.rotation.y};
     });
     const batches=[];
     const fabric=paint(0xffffff);
@@ -422,38 +423,115 @@
       const first = lastTime < 0;
       const elapsed = first ? 1 : Math.min(0.12, game.time - lastTime);
       lastTime = game.time;
-      for (const { p, root, body, limbs } of figures) {
+      const dead = game.state === "dead" ? game.dead : null;
+      for (const fig of figures) {
+        const { p, root, body, neck, limbs } = fig;
         root.position.set(p.x, 0, -p.y);
-        const angle = p.heading + Math.PI / 2 - root.rotation.y;
+        const angle = p.heading + Math.PI / 2 - fig.yaw;
         const yaw = Math.atan2(Math.sin(angle), Math.cos(angle));
-        root.rotation.y += yaw * Math.min(1, elapsed * (p.kick > 0 ? 27 : 16));
+        fig.yaw += yaw * Math.min(1, elapsed * (p.kick > 0 || p.skill ? 27 : 16));
+        // 개인기 진행도. 마르세유 턴은 공을 끼고 한 바퀴 돈다.
+        const sk = p.skill;
+        const su = sk ? Math.min(1, sk.t / sk.dur) : 0;
+        const spin = sk?.type === "roulette" ? sk.side * Math.PI * 2 * (su * su * (3 - 2 * su)) : 0;
+        root.rotation.y = fig.yaw + spin;
+        const ease = (v, rate) => v + rate * Math.min(1, elapsed * 7);
 
-        const run = Math.min(1, p.moving / 8.2);
-        // 걷거나 천천히 뛸 때도 다리를 충분히 벌려 발이 미끄러져 보이지 않게 한다.
-        const legRun = Math.min(1, Math.sqrt(p.moving / 8.2) * 1.1);
-        const stride = Math.sin(p.stride);
+        const speed = p.moving;
+        const run = Math.min(1, speed / 8.2);
+        const legRun = Math.min(1, Math.sqrt(speed / 8.2) * 1.1);
+        const sprint = Math.min(1, Math.max(0, (speed - 5.8) / 2.4));
         const slide = Math.min(1, p.slide * 7, (0.62 - p.slide) * 14);
         const dive = Math.min(1, p.dive * 9, (0.5 - p.dive) * 14);
         const tackle = Math.sin(Math.PI * p.tackle / 0.38);
-        const kickProgress = 1 - p.kick / 0.32;
-        const followThrough = Math.sin(Math.PI * kickProgress) * (1 - kickProgress * 0.3);
+        const jockey = p.jockey || 0;
+        // 골키퍼는 공이 30m 안에 오면 무릎을 굽히고 두 팔을 벌린 준비 자세.
+        const gkAlert = p.role === "GK" && Math.hypot(b.x - p.x, b.y - p.y) < 30 && !dive ? 1 : 0;
+        fig.ready = ease(fig.ready, gkAlert - fig.ready);
+        const cheerKind = dead?.type === "goal" ? p.cheer : null;
+        fig.cheer = ease(fig.cheer, (cheerKind ? 1 : 0) - fig.cheer);
+        const throwing = dead?.type === "throwin" && dead.thrower === p ? 1 : 0;
+        fig.overhead = ease(fig.overhead, throwing - fig.overhead);
+        const crouch = Math.max(jockey, fig.ready * 0.8);
+
+        // 킥: 뒤로 빼기(0~0.3) → 임팩트(0.3~0.55) → 팔로스루. 주발(p.foot)로 찬다.
+        const kp = p.kick > 0 ? 1 - p.kick / 0.32 : 1;
+        const kicking = p.kick > 0 ? 1 : 0;
+        const back = kicking * (kp < 0.3 ? kp / 0.3 : Math.max(0, 1 - (kp - 0.3) / 0.15));
+        const strike = kicking * (kp > 0.3 ? Math.sin(Math.min(1, (kp - 0.3) / 0.4) * Math.PI / 2) * (1 - Math.max(0, kp - 0.75) * 1.6) : 0);
         const windingUp = game.charging && p === game.controlled ? game.charge : 0;
-        const kick = followThrough - windingUp * 0.42;
-        const gait = legRun * (1 - Math.max(slide, dive, followThrough));
-        body.position.y = 0.887 + Math.abs(stride) * 0.047 * gait
-          - slide * 0.59 - dive * 0.48 + Math.sin(game.time * 3 + p.slotIdx) * 0.008 * (1 - run);
-        // 뒷걸음질할 때는 상체를 살짝 뒤로 젖힌다.
-        body.rotation.x = 0.18 * run * (1 - 1.6 * (p.backward || 0)) + p.acceleration * 0.012 - slide * 1.07 - kick * 0.26;
-        body.rotation.z = p.lean * (1 - slide) + dive * (p.facing > 0 ? 1.23 : -1.23);
+        const legBack = Math.max(back, windingUp);
+        const busy = Math.max(slide, dive, kicking, windingUp * 0.6);
+        const gait = legRun * (1 - busy) * (1 - jockey * 0.45) * (1 - fig.cheer * 0.2);
+
+        const phase = p.stride;
+        body.position.y = 0.887 + Math.abs(Math.sin(phase)) * (0.03 + 0.03 * sprint) * gait
+          - slide * 0.59 - dive * 0.5 - crouch * 0.13
+          + Math.sin(game.time * 3 + p.slotIdx) * 0.008 * (1 - run);
+        // 달릴수록 앞으로 숙이고, 전력 질주는 더 숙인다. 뒷걸음질은 뒤로 젖힌다.
+        body.rotation.x = (0.08 + 0.12 * run + 0.12 * sprint) * (1 - 1.6 * (p.backward || 0))
+          + p.acceleration * 0.01 + crouch * 0.28 - slide * 1.07 + windingUp * 0.12 - strike * 0.18 + tackle * 0.22;
+        // 다이빙은 공 쪽(diveDir)으로 몸을 눕히며 옆으로 날아간다.
+        body.rotation.z = p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35;
+        body.position.x = (p.diveDir || 1) * dive * 0.55;
+        // 엉덩이와 어깨가 반대로 비틀린다.
+        body.rotation.y = Math.sin(phase) * 0.1 * gait;
+
+        // 고개는 공을 본다 (몸 방향 기준 ±63°). 공을 몰 때는 살짝 숙여 발밑을 본다.
+        const faceAngle = fig.yaw - Math.PI / 2;
+        const toBall = Math.atan2(b.y - p.y, b.x - p.x) - faceAngle;
+        const look = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(toBall), Math.cos(toBall))));
+        neck.rotation.y += (look * (1 - dive) - neck.rotation.y) * Math.min(1, elapsed * 8);
+        neck.rotation.x = (b.owner === p ? 0.28 * (1 - sprint) : 0) - fig.cheer * 0.25;
+
+        const stepover = sk?.type === "stepover" ? Math.sin(Math.PI * ((su * 2) % 1)) : 0;
+        const stepLeg = su < 0.5 ? sk?.side : -(sk?.side || 1);
+        const drag = sk?.type === "dragback" ? Math.sin(Math.PI * su) : 0;
+        if (sk?.type === "stepover") body.rotation.z += (su < 0.5 ? 1 : -1) * (sk.side || 1) * 0.22 * stepover;
+        body.rotation.x -= drag * 0.2;
+        body.position.y -= (stepover + drag) * 0.05;
         for (const { hip, knee, arm, elbow, sign } of limbs) {
-          const phase = stride * sign;
-          hip.rotation.x = -phase * gait * 0.92 - (sign === 1 ? kick * 1.35 + tackle * 0.48 : 0)
-            - slide * (sign === 1 ? 1.42 : 1.03);
-          knee.rotation.x = Math.max(0, -phase) * gait * 1.22 + 0.08
-            + (sign === 1 ? windingUp * 0.65 : slide * 0.62);
-          arm.rotation.x = phase * gait * 0.76 + (sign === 1 ? kick : -kick) * 0.59;
-          arm.rotation.z = sign * (0.14 + dive * 0.81 + slide * 0.29 + followThrough * 0.24);
-          elbow.rotation.x = -0.19 - gait * 0.81;
+          const legPhase = phase + (sign === 1 ? 0 : Math.PI);
+          const overLeg = stepover && sign === stepLeg ? stepover : 0;
+          const dragLeg = drag && sign === (p.foot || -1) ? drag : 0;
+          const kickLeg = sign === (p.foot || -1);
+          // 다리: 앞뒤 흔들기 + 앞으로 내딛는 동안 무릎을 크게 접는다.
+          const swing = Math.sin(legPhase) * gait * (0.5 + 0.42 * sprint + 0.15 * legRun);
+          const flex = gait * (0.45 + 0.9 * legRun + 0.45 * sprint) * Math.pow(Math.max(0, Math.cos(legPhase + 0.35)), 1.4)
+            + 0.12 * gait * Math.max(0, -Math.cos(legPhase));
+          let hipX = -swing - crouch * 0.38;
+          let kneeX = 0.06 + flex + crouch * 0.72;
+          if (kickLeg) {
+            hipX += legBack * 0.62 - strike * 1.45 - tackle * 0.85;
+            kneeX += legBack * 1.25 - strike * 0.2;
+          } else if (kicking || windingUp) {
+            kneeX += 0.22; // 디딤발은 살짝 굽힌다.
+          }
+          hipX -= slide * (sign === 1 ? 1.42 : 1.03);
+          if (!kickLeg) kneeX += slide * 0.62;
+          hipX -= overLeg * 0.45 + dragLeg * (su < 0.5 ? 0.55 : -0.2);
+          kneeX += overLeg * 0.5 + dragLeg * 0.15;
+          hip.rotation.x = hipX;
+          hip.rotation.z = sign * (0.04 + dive * 0.25 + crouch * 0.1 + overLeg * 0.55);
+          knee.rotation.x = Math.max(0, kneeX);
+
+          // 팔: 다리와 반대로 흔들고, 뛸수록 팔꿈치를 90°까지 굽혀 힘차게 흔든다.
+          const pump = Math.sin(legPhase) * gait * (0.42 + 0.7 * sprint);
+          let armX = pump - fig.ready * 0.55 - (kickLeg ? -strike * 0.35 : strike * 0.5);
+          let armZ = sign * (0.12 + crouch * 0.32 + fig.ready * 0.25 + slide * 0.29 + (kickLeg ? 0 : (strike + legBack) * 0.75));
+          let elbowX = -(0.2 + 1.2 * legRun * (1 - busy * 0.6)) - fig.ready * 0.6 - jockey * 0.35;
+          // 다이빙: 두 팔을 머리 위로 뻗는다.
+          armZ += sign * dive * 2.55;
+          elbowX *= 1 - dive;
+          // 세리머니: 득점자는 비행기 팔, 동료는 두 팔을 번쩍.
+          if (cheerKind === "plane") { armZ += sign * fig.cheer * 1.3; armX *= 1 - fig.cheer; elbowX *= 1 - fig.cheer; }
+          else if (cheerKind === "fists") { armX -= fig.cheer * 2.7; elbowX -= fig.cheer * 0.4; }
+          // 스로인: 공을 머리 위로 든다.
+          armX -= fig.overhead * 2.75;
+          elbowX -= fig.overhead * 0.7;
+          arm.rotation.x = armX;
+          arm.rotation.z = armZ;
+          elbow.rotation.x = elbowX;
         }
         root.updateMatrixWorld(true);
       }
