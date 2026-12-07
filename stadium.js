@@ -300,6 +300,8 @@
     const arrowGeo = own(new T.ShapeGeometry(arrow)); arrowGeo.rotateX(-Math.PI/2);
     const indicatorMat = decal({color:0xffe14d, opacity:0.95});
     const indicator = new T.Group();
+    const slideFrom = new T.Vector3();
+    let ringOwner = null, slideStart = -1;
     indicator.add(new T.Mesh(ringGeo,indicatorMat), new T.Mesh(arrowGeo,indicatorMat));
     scene.add(indicator);
     // 패스 받을 동료와 높이 뜬 공이 떨어질 자리
@@ -427,6 +429,8 @@
         root.rotation.y += yaw * Math.min(1, elapsed * (p.kick > 0 ? 27 : 16));
 
         const run = Math.min(1, p.moving / 8.2);
+        // 걷거나 천천히 뛸 때도 다리를 충분히 벌려 발이 미끄러져 보이지 않게 한다.
+        const legRun = Math.min(1, Math.sqrt(p.moving / 8.2) * 1.1);
         const stride = Math.sin(p.stride);
         const slide = Math.min(1, p.slide * 7, (0.62 - p.slide) * 14);
         const dive = Math.min(1, p.dive * 9, (0.5 - p.dive) * 14);
@@ -435,10 +439,11 @@
         const followThrough = Math.sin(Math.PI * kickProgress) * (1 - kickProgress * 0.3);
         const windingUp = game.charging && p === game.controlled ? game.charge : 0;
         const kick = followThrough - windingUp * 0.42;
-        const gait = run * (1 - Math.max(slide, dive, followThrough));
+        const gait = legRun * (1 - Math.max(slide, dive, followThrough));
         body.position.y = 0.887 + Math.abs(stride) * 0.047 * gait
           - slide * 0.59 - dive * 0.48 + Math.sin(game.time * 3 + p.slotIdx) * 0.008 * (1 - run);
-        body.rotation.x = 0.18 * run + p.acceleration * 0.012 - slide * 1.07 - kick * 0.26;
+        // 뒷걸음질할 때는 상체를 살짝 뒤로 젖힌다.
+        body.rotation.x = 0.18 * run * (1 - 1.6 * (p.backward || 0)) + p.acceleration * 0.012 - slide * 1.07 - kick * 0.26;
         body.rotation.z = p.lean * (1 - slide) + dive * (p.facing > 0 ? 1.23 : -1.23);
         for (const { hip, knee, arm, elbow, sign } of limbs) {
           const phase = stride * sign;
@@ -477,9 +482,17 @@
       const c = game.controlled;
       indicator.visible = !!c && game.state !== "finished";
       if (indicator.visible) {
-        indicator.position.set(c.x, 0.03, -c.y);
+        // 선수를 바꾸면 링이 이전 선수에게서 새 선수로 0.18초 동안 미끄러져 간다.
+        if (c !== ringOwner) {
+          if (ringOwner) slideFrom.copy(indicator.position); else slideFrom.set(c.x, 0.03, -c.y);
+          ringOwner = c;
+          slideStart = game.time;
+        }
+        const t = Math.min(1, (game.time - slideStart) / 0.18);
+        const ease = 1 - (1 - t) ** 3;
+        indicator.position.set(c.x, 0.03, -c.y).lerp(slideFrom, 1 - ease);
         indicator.rotation.y = c.heading;
-        indicator.scale.setScalar(1 + Math.sin(game.time * 6) * 0.05);
+        indicator.scale.setScalar((1 + Math.sin(game.time * 6) * 0.05) * (1 + (1 - ease) * 0.35));
       }
       const pass = !b.owner && b.passFrom?.team === "home" ? b.passTarget?.player : null;
       const mate = game.passPreview || pass;

@@ -124,7 +124,9 @@
 
   // 2D 화면(WebGL 없음)은 시점이 하나뿐이라 V 안내를 뺀다.
   const controlsHelp = () => {
-    const help = LAYOUTS[layoutId].help;
+    let help = LAYOUTS[layoutId].help;
+    // 선수 모드는 다른 선수로 바꾸지 않고 동료에게 압박을 요청한다.
+    if (game?.mode === "player") help = help.replace(/([SJ]) 선수 변경/, "$1 동료 압박 요청");
     return game && !stadium ? help.replace(" · <b>V</b> 시점 바꾸기", "") : help;
   };
   const hintHtml = () => `${controlsHelp()} · <b>Esc</b> 일시정지 (조작 방식 바꾸기)`;
@@ -254,7 +256,6 @@
       players,
       focus: focusIdx >= 0 ? players[focusIdx] : null,
       controlled: null,
-      manualSwitch: false,
       tactic: 0,
       cameraView: cfg.mode === "player" ? "close" : "wide",
       ball: {
@@ -337,7 +338,9 @@
     ball.chip = false;
     g.charging = false;
     g.passCharge = g.passPreview = null;
-    g.manualSwitch = false;
+    g.callPressUntil = 0;
+    g.switchSkip = [];
+    g.receiveInput = null;
     for (const p of g.players) {
       const a = anchorOf(p, ball);
       p.x = a.x;
@@ -347,6 +350,8 @@
       p.facing = p.team === "home" ? 1 : -1;
       p.moving = p.lean = p.acceleration = p.kick = p.tackle = p.slide = p.dive = p.stun = 0;
       p.idle = 0;
+      p.settled = false;
+      p.backward = 0;
     }
     const starter =
       (g.focus?.team === teamWithBall && g.focus.role === "ATT" ? g.focus : null) ||
@@ -434,7 +439,7 @@
             <button type="button" class="arc-tbtn is-pass" data-arc-act="pass">${game.mode === "player" ? "패스/요청" : "패스"}</button>
             <button type="button" class="arc-tbtn is-shoot" data-arc-act="shoot">슛</button>
             <button type="button" class="arc-tbtn is-tackle" data-arc-act="tackle">태클</button>
-            <button type="button" class="arc-tbtn is-switch" data-arc-act="switch">전환</button>
+            <button type="button" class="arc-tbtn is-switch" data-arc-act="switch">${game.mode === "player" ? "압박 요청" : "전환"}</button>
           </div>
         </div>
 
@@ -743,15 +748,47 @@
     return best;
   }
 
+  // 공이 0.4초 뒤 있을 자리에 가장 빨리 닿는 우리 선수. 공보다 우리 골문 쪽에 선 선수를 더 쳐준다.
+  function bestDefender(exclude = []) {
+    const b = game.ball;
+    const bx = b.x + b.vx * 0.4, by = b.y + b.vy * 0.4;
+    let best = null, bestScore = Infinity;
+    for (const p of game.players) {
+      if (p.team !== "home" || p.role === "GK" || exclude.includes(p)) continue;
+      const score = dist(p.x, p.y, bx, by) / p.speed - (p.x < bx ? 0.35 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  function setControlled(p) {
+    if (!p || p === game.controlled) return;
+    game.controlled = p;
+    game.charging = false;
+    game.passCharge = game.passPreview = null;
+    game.switchedAt = game.time;
+    game.switchSkip = []; // 자동 전환 뒤 S를 눌러도 지난 순환 기록에 막히지 않게 한다.
+    game.receiveInput = null;
+    updateHUD(true);
+  }
+
   function switchControlled() {
     if (!game || game.paused || game.state !== "play") return;
-    const team = game.controlled ? game.controlled.team : "home";
-    const target = game.mode === "player" && game.controlled !== game.focus ? game.focus : nearestToBall(team, true, game.controlled);
+    if (game.mode === "player") {
+      // 선수 모드는 내 선수만 조작한다. 대신 가까운 동료에게 압박을 요청한다.
+      game.callPressUntil = game.time + 2.5;
+      return;
+    }
+    // 0.7초 안에 다시 누르면 방금 거친 선수를 건너뛰고 다음 후보로 넘어간다.
+    const recent = game.time - (game.switchedAt ?? -9) < 0.7 ? game.switchSkip || [] : [];
+    const exclude = [game.controlled, ...recent];
+    const target = bestDefender(exclude) || bestDefender([game.controlled]);
     if (!target) return;
-    game.controlled = target;
-    game.charging = false;
-    if (game.mode === "player") game.manualSwitch = target !== game.focus;
-    updateHUD(true);
+    setControlled(target);
+    game.switchSkip = exclude.slice(0, 3);
   }
 
   const isLobbed = (type) => type === "lob" || type === "lobthrough";
@@ -875,6 +912,14 @@
     if (p.team === "home") game.stats.passesMy++;
     else game.stats.passesOpp++;
     if (p.team === "away" && length > 12) autoSwitchToward(tx, ty);
+    // 감독 모드: 패스를 보내는 순간 받는 동료로 조작을 넘겨 받으러 뛰는 움직임을 직접 잡게 한다.
+    else if (p.team === "home" && mate && game.mode === "manager") {
+      const aimHeld = readMoveInput();
+      setControlled(mate);
+      // 패스 방향으로 누르던 키를 그대로 두면 받는 동료가 그쪽으로 달아나 버린다.
+      // 누르는 키가 바뀌기 전까지는 공을 받으러 자동으로 달려간다.
+      game.receiveInput = aimHeld;
+    }
   }
 
   // 감독 모드 수비: 상대가 길게 보낸 공에 가장 가까운 우리 선수로 조작을 넘긴다.
@@ -887,10 +932,7 @@
       if (d < bestD) { bestD = d; best = p; }
     }
     const current = game.controlled;
-    if (best && best !== current && (!current || dist(current.x, current.y, x, y) > bestD + 4)) {
-      game.controlled = best;
-      updateHUD(true);
-    }
+    if (best && best !== current && (!current || dist(current.x, current.y, x, y) > bestD + 4)) setControlled(best);
   }
 
   function passPower(pc) {
@@ -1010,9 +1052,16 @@
     b.z = 0.11;
     b.noPickup = 0.05;
     b.lastTouch = p;
-    if (p.team === "home" && game.mode === "manager" && game.controlled !== p) {
-      game.controlled = p;
-      game.charging = false;
+    if (game.mode === "manager" && game.state === "play") {
+      if (p.team === "home") {
+        setControlled(p);
+      } else {
+        // 공을 뺏기면 방향키를 안 누르고 있을 때만 막기 좋은 수비수로 넘긴다.
+        const input = readMoveInput();
+        const c = game.controlled;
+        const d = !input.x && !input.y ? bestDefender() : null;
+        if (d && c && dist(c.x, c.y, b.x, b.y) > dist(d.x, d.y, b.x, b.y) + 3) setControlled(d);
+      }
     }
     return p;
   }
@@ -1181,7 +1230,7 @@
       game.ball.owner = thrower;
       game.ball.lastTouch = thrower;
       game.ball.z = 0.11;
-      if (thrower.team === "home" && (game.mode === "manager" || !game.focus)) game.controlled = thrower;
+      if (thrower.team === "home" && (game.mode === "manager" || !game.focus)) setControlled(thrower);
     }
     game.state = "play";
     game.dead = null;
@@ -1190,16 +1239,22 @@
   /* ─────────────────────────── AI ─────────────────────────── */
   function updateChasers() {
     game.support = null;
-    if (held("mod") && game.ball.owner?.team === "away") {
+    const calling = held("mod") || game.time < (game.callPressUntil || 0);
+    if (calling && game.ball.owner?.team === "away") {
       const backup = nearestToBall("home", true, game.controlled);
       if (backup && dist(backup.x, backup.y, game.ball.x, game.ball.y) <= 22) game.support = backup;
     }
+    const b = game.ball;
     for (const team of ["home", "away"]) {
-      if (game.ball.owner && game.ball.owner.team === team) {
+      if (b.owner && b.owner.team === team) {
         game.chaser[team] = null;
         continue;
       }
-      game.chaser[team] = nearestToBall(team, true);
+      // 비슷한 거리의 두 선수가 번갈아 뛰었다 멈췄다 하지 않게, 새 선수가 2.5m 이상 가까울 때만 바꾼다.
+      const next = nearestToBall(team, true);
+      const prev = game.chaser[team];
+      game.chaser[team] = prev && next && prev !== next && prev !== game.controlled &&
+        dist(prev.x, prev.y, b.x, b.y) < dist(next.x, next.y, b.x, b.y) + 2.5 ? prev : next;
     }
   }
 
@@ -1217,6 +1272,19 @@
     return best;
   }
 
+  // 패스를 받을 자리: 공이 빠르게 오는 중이면 패스 목표점, 느려졌으면 공 자체.
+  function receiveSpot(b) {
+    return Math.hypot(b.vx, b.vy) < 3 ? { x: b.x, y: b.y } : b.passTarget;
+  }
+
+  // 한 점으로 달려가는 속도. 가까워질수록 줄이고 eps 안이면 멈춘다.
+  function seekVelocity(p, tx, ty, speed, eps = 0.45) {
+    const dx = tx - p.x, dy = ty - p.y;
+    const d = Math.hypot(dx, dy);
+    const k = d > eps ? Math.min(speed / d, 2.4) : 0;
+    return { vx: dx * k, vy: dy * k };
+  }
+
   function aiTarget(p) {
     const b = game.ball;
     const myTeamHas = b.owner && b.owner.team === p.team;
@@ -1229,7 +1297,7 @@
       return { x: gx, y: gy };
     }
 
-    if (!b.owner && b.passTarget?.player === p) return b.passTarget;
+    if (!b.owner && b.passTarget?.player === p) return receiveSpot(b);
     if (!myTeamHas && (game.chaser[p.team] === p || game.support === p)) {
       const lead = clamp(dist(p.x, p.y, b.x, b.y) * 0.06, 0.05, 0.45);
       return { x: b.x + b.vx * lead, y: b.y + b.vy * lead };
@@ -1290,15 +1358,34 @@
   }
 
   /* ─────────────────────────── 업데이트 ─────────────────────────── */
-  function advancePlayer(p, targetVx, targetVy, dt) {
+  const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+
+  // look: 천천히 움직이거나 서 있을 때 바라볼 방향(보통 공). 없으면 가는 방향을 본다.
+  function advancePlayer(p, targetVx, targetVy, dt, look = null) {
     const previousSpeed = p.moving;
+    const wanted = Math.hypot(targetVx, targetVy);
+    // 감속이 가속보다 빠르다. 조작 선수는 반응성을 위해 조금 더 민첩하다.
+    const agile = p === game.controlled ? 1.15 : 1;
     let turn = 0;
-    if (Math.hypot(targetVx, targetVy) > 0.24 && p.kick <= 0 && p.slide <= 0) {
-      const direction = Math.atan2(targetVy, targetVx);
-      const delta = direction - p.heading;
-      turn = Math.atan2(Math.sin(delta), Math.cos(delta));
-      const turnRate = lerp(18, 7.4, clamp(previousSpeed / p.speed, 0, 1));
-      p.heading += clamp(turn, -turnRate * dt, turnRate * dt);
+    let facingBall = false;
+    if (p.kick <= 0 && p.slide <= 0) {
+      let direction = wanted > 0.24 ? Math.atan2(targetVy, targetVx) : null;
+      // 조깅 이하로 거의 바로 뒤쪽 자리를 잡을 때는 몸을 돌리지 않고 공을 보며 뒷걸음질한다.
+      const backstep = look != null && direction != null && wanted < 4.2 && Math.abs(angleDiff(direction, look)) > 2.45;
+      // 멈추는 중(아직 빠른 속도)에는 공 쪽으로 돌지 않고, 속도가 줄어든 뒤에 돈다.
+      facingBall = look != null && (backstep || (direction == null && previousSpeed < 1.6));
+      if (facingBall) direction = look;
+      else if (direction != null && previousSpeed > 2) {
+        // 달리는 중에는 몸이 실제 이동 방향보다 45° 넘게 먼저 돌지 않는다 (몸과 발이 함께 돈다).
+        const moveDir = Math.atan2(p.vy, p.vx);
+        direction = moveDir + clamp(angleDiff(direction, moveDir), -0.8, 0.8);
+      }
+      if (direction != null) {
+        turn = angleDiff(direction, p.heading);
+        const turnRate = lerp(16, 7, clamp(previousSpeed / p.speed, 0, 1)) * agile * (facingBall ? 0.55 : 1);
+        p.heading += clamp(turn, -turnRate * dt, turnRate * dt);
+        if (facingBall) turn = 0; // 몸만 공 쪽으로 돌리는 것은 속도를 깎지 않는다.
+      }
     }
 
     if (p.slide > 0) {
@@ -1306,12 +1393,25 @@
       targetVx = Math.cos(p.heading) * slideSpeed;
       targetVy = Math.sin(p.heading) * slideSpeed;
     } else if (p.kick <= 0) {
-      const throttle = 1 - Math.abs(turn) / Math.PI * 0.46;
+      // 크게 방향을 틀수록 감속하고, 몸이 향한 쪽과 반대로 걸을 때(뒷걸음)는 느리게 걷는다.
+      const forward = wanted > 0.01 ? (targetVx * Math.cos(p.heading) + targetVy * Math.sin(p.heading)) / wanted : 1;
+      const throttle = (1 - Math.abs(turn) / Math.PI * 0.5) * (forward < -0.3 ? 0.62 : 1);
       targetVx *= throttle;
       targetVy *= throttle;
+      // 빠르게 달릴 때는 몸이 향한 쪽에서 35° 넘게 벗어나 미끄러지지 않고, 몸을 돌리며 곡선으로 돈다.
+      const speedNow = Math.hypot(targetVx, targetVy);
+      if (!facingBall && speedNow > 3 && previousSpeed > 2.5) {
+        const dir = Math.atan2(targetVy, targetVx);
+        const off = angleDiff(dir, p.heading);
+        if (Math.abs(off) > 0.6 && Math.abs(off) < 2.2) {
+          const bent = p.heading + Math.sign(off) * 0.6;
+          targetVx = Math.cos(bent) * speedNow;
+          targetVy = Math.sin(bent) * speedNow;
+        }
+      }
     }
-    const braking = Math.hypot(targetVx, targetVy) < previousSpeed || Math.abs(turn) > 0.8;
-    const acceleration = braking ? 24 : 19;
+    const braking =Math.hypot(targetVx, targetVy) < previousSpeed || Math.abs(turn) > 0.8;
+    const acceleration = (braking ? 22 : 16) * agile;
     const dx = targetVx - p.vx, dy = targetVy - p.vy;
     const impulse = Math.min(1, dt * acceleration / (Math.hypot(dx, dy) || 1));
     p.vx += dx * impulse;
@@ -1322,7 +1422,10 @@
     p.facing = Math.cos(p.heading) < 0 ? -1 : 1;
     p.lean = lerp(p.lean, clamp(turn * p.moving * 0.034, -0.25, 0.25), 1 - Math.exp(-10 * dt));
     p.acceleration = lerp(p.acceleration, (p.moving - previousSpeed) / dt, 1 - Math.exp(-9 * dt));
-    p.stride += p.moving * dt * TAU / lerp(1.55, 3.35, clamp(p.moving / 8, 0, 1));
+    // 몸이 향한 쪽 기준 이동 방향: 뒷걸음이면 다리를 거꾸로 움직인다.
+    const along = p.moving > 0.3 ? (p.vx * Math.cos(p.heading) + p.vy * Math.sin(p.heading)) / p.moving : 1;
+    p.backward = lerp(p.backward || 0, along < -0.3 ? 1 : 0, 1 - Math.exp(-8 * dt));
+    p.stride += (along < -0.3 ? -1 : 1) * p.moving * dt * TAU / lerp(1.55, 3.35, clamp(p.moving / 8, 0, 1));
     p.anim += dt * (3 + p.moving * 1.2);
     p.dive = Math.max(0, p.dive - dt);
     p.slide = Math.max(0, p.slide - dt);
@@ -1344,7 +1447,11 @@
       }
 
       if (p === controlled) {
-        const moving = !!(input.x || input.y);
+        const incoming = !b.owner && b.passTarget?.player === p;
+        const ri = game.receiveInput;
+        // 패스할 때 누르던 키에서 바뀌면 그때부터 사용자가 직접 움직인다.
+        if (ri && (!incoming || Math.abs(ri.x - input.x) > 0.01 || Math.abs(ri.y - input.y) > 0.01)) game.receiveInput = null;
+        const moving = !!(input.x || input.y) && !game.receiveInput;
         const guarding = held("protect");
         const sprintKey = isSprinting() && p.stamina > 6;
         const carrier = b.owner && b.owner.team !== p.team ? b.owner : null;
@@ -1370,12 +1477,18 @@
             p.pressTackleAt = game.time + 1.0;
             doTackle(p, false);
           }
+        } else if (!moving && incoming) {
+          // 방향키를 안 누르고 있으면 나에게 오는 패스를 받으러 알아서 달려간다.
+          const spot = receiveSpot(b);
+          ({ vx, vy } = seekVelocity(p, spot.x, spot.y, p.speed));
         } else {
           const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * (b.owner === p ? 0.91 : 1);
           vx = input.x * speed;
           vy = input.y * speed;
         }
-        advancePlayer(p, vx, vy, dt);
+        // 가만히 서 있을 때는 공 쪽으로 몸을 돌린다.
+        const idleLook = !moving && !pressing && b.owner !== p ? Math.atan2(b.y - p.y, b.x - p.x) : null;
+        advancePlayer(p, vx, vy, dt, idleLook);
         p.stamina = clamp(p.stamina + (sprint ? -10 : 3.6) * dt, 4, 100);
         p.idle = moving || guarding || pressing || game.charging || game.passCharge ? 0 : p.idle + dt;
         if (b.owner === p && p.idle > 2.2) aiWithBall(p, dt);
@@ -1384,10 +1497,25 @@
         const dx = target.x - p.x, dy = target.y - p.y;
         const distance = Math.hypot(dx, dy);
         let speed = p.speed;
+        const chasing = game.chaser[p.team] === p || game.support === p;
         if (b.owner === p) speed *= 0.9;
-        else if (game.chaser[p.team] === p || game.support === p) speed *= 1.12;
-        const throttle = distance > 0.45 ? Math.min(speed / distance, 2.4) : 0;
-        advancePlayer(p, dx * throttle, dy * throttle, dt);
+        else if (chasing) speed *= 1.12;
+        const marking = p.role === "DEF" && b.owner && b.owner.team !== p.team;
+        const urgent = b.owner === p || chasing || b.passTarget?.player === p || p.role === "GK" || marking;
+        let vel;
+        if (urgent) {
+          vel = seekVelocity(p, target.x, target.y, speed);
+          p.settled = false;
+        } else {
+          // 자리 잡기: 가까우면 서 있다가 1.6m 넘게 벌어질 때만 조깅으로 다시 움직인다.
+          // (목표가 조금씩 움직일 때마다 아주 느리게 미끄러지는 모습을 없앤다)
+          if (distance < 0.6) p.settled = true;
+          else if (distance > 1.6) p.settled = false;
+          const pace = p.settled ? 0 : Math.min(speed, Math.max(2.2, distance * 2.4)) / distance;
+          vel = { vx: dx * pace, vy: dy * pace };
+        }
+        const look = b.owner === p || chasing ? null : Math.atan2(b.y - p.y, b.x - p.x);
+        advancePlayer(p, vel.vx, vel.vy, dt, look);
         p.stamina = clamp(p.stamina + (distance < 0.6 ? 6 : 1.4) * dt, 4, 100);
 
         if (b.owner === p) aiWithBall(p, dt);
@@ -1415,7 +1543,7 @@
         const dy = c.y - a.y;
         const d = Math.hypot(dx, dy);
         if (d > 0.001 && d < 1.15) {
-          const push = (1.15 - d) * 0.5;
+          const push = (1.15 - d) * 0.4;
           a.x -= (dx / d) * push;
           a.y -= (dy / d) * push;
           c.x += (dx / d) * push;
@@ -1506,6 +1634,7 @@
           b.vy = rand(-7, 7);
           b.vz = 2.6;
           b.noPickup = 0.15;
+          b.passTarget = null; // 막힌 공을 원래 패스 자리로 받으러 가지 않게 한다.
           game.events.push({ minute: Math.round(game.clock), text: `${p.name} 골키퍼의 환상적인 선방!` });
           continue;
         }
@@ -1530,14 +1659,9 @@
           if (best.team === "home") game.stats.completedMy++;
           else game.stats.completedOpp++;
         }
+        // 감독 모드의 조작 전환은 monHasBall이 맡는다. 선수 모드는 늘 내 선수만 조작한다.
         monHasBall(best);
         b.passFrom = null;
-        // 동료의 패스를 받는 순간에는 조작권을 뻈지 않아 패스 연결이 끊기지 않게 한다.
-        if (game.mode === "player") {
-          if (!game.manualSwitch && game.focus) game.controlled = game.focus;
-        } else if (best.team === "home" && !fromMate) {
-          game.controlled = best;
-        }
       }
     }
 
