@@ -613,6 +613,52 @@
       stands[2].visible = view === "pro";
     }
 
+    // ── 키프레임 동작: 실제 축구 동작을 단계별 자세(관절 각도, 라디안)로 적고 부드럽게 잇는다 ──
+    // 엉덩이 hip: 음수 = 허벅지를 앞으로 든다, 양수 = 뒤로 뻗는다. 무릎 knee: 양수 = 굽힌다.
+    // 이웃한 두 키 사이는 (1-cos)/2 곡선으로 이어 단계 경계에서 부드럽게 가속·감속한다. wrap = 주기 동작.
+    function sampleKeys(keys, t, wrap, out = []) {
+      t = wrap ? ((t % 1) + 1) % 1 : Math.min(1, Math.max(0, t));
+      let i = 0;
+      while (i < keys.length - 2 && keys[i + 1][0] <= t) i++;
+      const a = keys[i], b = keys[Math.min(i + 1, keys.length - 1)];
+      const span = b[0] - a[0] || 1;
+      const u = (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, (t - a[0]) / span)))) / 2;
+      for (let k = 1; k < a.length; k++) out[k - 1] = a[k] + (b[k] - a[k]) * u;
+      return out;
+    }
+    // 주기 동작은 처음 키를 진행도 1에 한 번 더 붙여 끝과 처음을 잇는다.
+    const loop = (keys) => [...keys, [1, ...keys[0].slice(1)]];
+    const gaitBuf = [[], [], []], gaitOut = [0, 0];
+    // 달리기 한 주기(한 다리 기준, 0 = 발이 땅에 닿는 순간): [진행도, 엉덩이, 무릎]
+    // 전력 질주: 땅에 닿는 시간 약 30% → 차고 나감 → 무릎을 크게 접어 앞으로 → 허벅지를 높이 든 뒤 뻗어 착지
+    const RUN_SPRINT = loop([[0,-.62,.22],[.12,-.2,.62],[.3,.42,.32],[.45,.25,1.7],[.6,-.55,2.05],[.75,-1.05,1.05],[.9,-.85,.32]]);
+    const RUN_JOG = loop([[0,-.4,.2],[.14,-.1,.5],[.34,.3,.25],[.5,.15,1.15],[.65,-.35,1.35],[.8,-.6,.6],[.92,-.5,.25]]);
+    // 걷기: 땅에 닿는 시간 약 60%, 무릎은 조금만 굽힌다.
+    const RUN_WALK = loop([[0,-.32,.05],[.2,-.05,.15],[.5,.22,.12],[.62,.18,.55],[.75,-.1,.62],[.88,-.32,.2]]);
+    // 킥(공을 맞힌 순간부터): [진행도, 찬 다리 엉덩이, 찬 다리 무릎, 디딤 무릎, 상체 숙임, 몸 낮춤, 반대팔 벌림, 다리 안쪽 감기]
+    const KICKS = {
+      // 인스텝 슛: 공을 맞힌 뒤 다리를 높이 차올리고, 차는 발로 착지하며 앞으로 나간다.
+      shot: [[0,-.55,.12,.38,.12,.06,1.0,0],[.32,-1.8,.22,.3,-.05,.04,1.1,.15],[.62,-1.0,.55,.22,.05,.02,.7,.05],[1,-.12,.2,.1,.02,0,.1,0]],
+      // 인사이드 패스: 발을 옆으로 돌려 짧게 밀어 주고 팔로스루가 낮다.
+      pass: [[0,-.38,.3,.28,.06,.03,.45,-.35],[.4,-.85,.25,.25,.03,.02,.5,-.3],[1,-.05,.15,.1,0,0,0,0]],
+      // 로빙: 몸을 뒤로 젖히고 발을 공 아래로 넣어 퍼 올린다.
+      lob: [[0,-.5,.55,.42,-.16,.05,.8,0],[.38,-1.4,.6,.35,-.2,.04,.9,0],[1,-.1,.2,.1,0,0,.1,0]],
+      // 크로스: 다리를 몸 안쪽으로 감아 돌린다.
+      cross: [[0,-.55,.3,.4,-.08,.05,.95,.1],[.35,-1.45,.35,.32,-.1,.04,1.0,.55],[1,-.1,.2,.1,0,0,.1,.1]],
+      // 칩슛: 무릎을 굽힌 채 짧게 떠 올린다.
+      chip: [[0,-.45,.8,.45,-.18,.05,.7,0],[.35,-1.1,.9,.38,-.15,.04,.8,0],[1,-.1,.2,.1,0,0,.1,0]],
+      // 터치(치고 달리기·페이크): 발등으로 툭 민다.
+      touch: [[0,-.35,.35,.2,.08,.02,.2,0],[.5,-.55,.4,.2,.08,.01,.2,0],[1,-.1,.25,.1,.05,0,0,0]],
+    };
+    // 준비 동작(차기 직전): 디딤발을 굽히고 찰 다리를 뒤로 크게 빼며, 반대 팔을 벌려 균형을 잡는다.
+    const WINDUP = { hip: .8, knee: 1.6, plantKnee: .38, lean: .14, drop: .07, armOut: .85 };
+    // 서서 하는 태클(찌르기): [진행도, 태클 다리 엉덩이, 무릎, 디딤 무릎, 상체 숙임, 몸 낮춤, 다리 바깥 벌림]
+    const POKE = [[0,0,.2,.2,0,0,0],[.35,-1.05,.1,.68,.3,.13,.35],[.6,-.95,.15,.62,.26,.12,.3],[1,-.08,.2,.2,.04,0,0]];
+    // 슬라이딩 태클: 미끄러지며 낮아짐 → 엉덩이로 미끄러지며 앞다리는 쭉, 뒷다리는 접어 깔기 → 일어나기
+    // [진행도, 앞다리 엉덩이, 앞다리 무릎, 뒷다리 엉덩이, 뒷다리 무릎, 상체(음수 = 뒤로 눕힘), 몸 낮춤, 팔 짚기]
+    // (상체를 뒤로 눕히면 골반도 함께 기울어 다리가 앞으로 들리므로, 엉덩이 각에서 상체 각을 빼 앞다리가 땅과 나란하게 한다)
+    const SLIDE = [[0,-.6,.3,-.2,.5,.1,.1,0],[.15,-.95,.08,-.4,1.3,-.6,.45,.6],[.6,-.62,.05,-.2,1.45,-.95,.58,.9],[.85,-.85,.4,-.5,1.7,-.6,.45,.6],[1,-.3,.4,-.4,.6,0,.05,0]];
+
     function render() {
       const b = game.ball;
       const first = lastTime < 0;
@@ -640,7 +686,6 @@
         const sprint = Math.min(1, Math.max(0, (speed - 5.8) / 2.4));
         const slide = Math.min(1, p.slide * 7, (0.62 - p.slide) * 14);
         const dive = Math.min(1, p.dive * 9, (0.5 - p.dive) * 14);
-        const tackle = Math.sin(Math.PI * p.tackle / 0.38);
         const jockey = p.jockey || 0;
         // 골키퍼는 공이 30m 안에 오면 무릎을 굽히고 두 팔을 벌린 준비 자세.
         const gkAlert = p.role === "GK" && Math.hypot(b.x - p.x, b.y - p.y) < 30 && !dive ? 1 : 0;
@@ -666,26 +711,48 @@
         root.position.y += cheerJump * 0.32 + bc * 0.45;
         const holding = p.holding ? 1 : 0;
 
-        // 킥: 뒤로 빼기(0~0.3) → 임팩트(0.3~0.55) → 팔로스루. 주발(p.foot)로 찬다.
-        const kp = p.kick > 0 ? 1 - p.kick / 0.32 : 1;
-        const kicking = p.kick > 0 ? 1 : 0;
-        const back = kicking * (kp < 0.3 ? kp / 0.3 : Math.max(0, 1 - (kp - 0.3) / 0.15));
-        const strike = kicking * (kp > 0.3 ? Math.sin(Math.min(1, (kp - 0.3) / 0.4) * Math.PI / 2) * (1 - Math.max(0, kp - 0.75) * 1.6) : 0);
-        const windingUp = game.charging && p === game.controlled ? game.charge : 0;
-        const force = 0.65 + (p.kickPower ?? 0.5) * 0.7;
-        const legBack = Math.max(back * force, windingUp);
-        const busy = Math.max(slide, dive, kicking, windingUp * 0.6);
+        // 킥: 공을 맞힌 순간부터 종류별 팔로스루 키프레임. 주발(p.foot)로 찬다.
+        const kicking = p.kickAnim > 0 ? 1 : 0;
+        const kp = kicking ? 1 - p.kickAnim / (p.kickDur || 0.36) : 1;
+        const kickPose = kicking ? sampleKeys(KICKS[p.kickType] || KICKS.pass, kp, false) : null;
+        // 세게 찰수록 크게 휘두른다.
+        const force = 0.7 + (p.kickPower ?? 0.5) * 0.6;
+        const strike = kicking ? Math.min(1, Math.max(0, -(kickPose[0] + 0.3) / 1.5)) : 0; // 발리 다리 들기용 (0~1)
+        // 준비 동작: 사용자가 슛을 모으는 중이거나 AI가 차기 직전
+        const windingUp = Math.max(game.charging && p === game.controlled ? game.charge : 0, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
+        const tackling = p.tackle > 0 && !slide ? sampleKeys(POKE, 1 - p.tackle / 0.38, false) : null;
+        const sliding = p.slide > 0 ? sampleKeys(SLIDE, 1 - p.slide / 0.62, false) : null;
+        const busy = Math.max(slide, dive, kicking, windingUp * 0.85, tackling ? 1 : 0);
         const gait = legRun * (1 - busy) * (1 - jockey * 0.45) * (1 - fig.cheer * 0.2);
+        // 달리기 주기: 속도에 따라 걷기·조깅·전력 질주 키프레임을 섞는다.
+        const wWalk = Math.min(1, Math.max(0, (3.2 - speed) / 1.6));
+        const wSprint = Math.min(1, Math.max(0, (speed - 5.2) / 2.2));
+        const wJog = Math.max(0, 1 - wWalk - wSprint);
+        const stepAmp = Math.min(1, speed / 1.2) * (1 - busy) * (1 - jockey * 0.45);
+        const gaitPose = (u) => {
+          let hip = 0, knee = 0;
+          if (wWalk > 0) { const w = sampleKeys(RUN_WALK, u, true, gaitBuf[0]); hip += w[0] * wWalk; knee += w[1] * wWalk; }
+          if (wJog > 0) { const j = sampleKeys(RUN_JOG, u, true, gaitBuf[1]); hip += j[0] * wJog; knee += j[1] * wJog; }
+          if (wSprint > 0) { const r = sampleKeys(RUN_SPRINT, u, true, gaitBuf[2]); hip += r[0] * wSprint; knee += r[1] * wSprint; }
+          gaitOut[0] = hip * stepAmp;
+          gaitOut[1] = 0.06 + (knee - 0.06) * stepAmp;
+          return gaitOut;
+        };
 
         const phase = p.stride;
-        body.position.y = 0.887 + Math.abs(Math.sin(phase)) * (0.03 + 0.03 * sprint) * gait
-          - slide * 0.59 - dive * 0.5 - crouch * 0.13
+        const cycleU = phase / (Math.PI * 2);
+        // 달리기: 공중에 뜨는 순간(차고 나간 직후) 가장 높고, 발이 땅을 디딘 중간에 가장 낮다.
+        const bob = Math.cos(Math.PI * 4 * (cycleU - 0.4)) * (0.012 * wWalk + 0.035 * wJog + 0.045 * wSprint) * stepAmp;
+        const kickLean = kickPose ? kickPose[3] * force : 0, kickDrop = kickPose ? kickPose[4] : 0;
+        const pokeLean = tackling ? tackling[3] : 0, pokeDrop = tackling ? tackling[4] : 0;
+        body.position.y = 0.887 + bob
+          - (sliding ? sliding[5] : 0) - dive * 0.5 - crouch * 0.13 - kickDrop - pokeDrop - windingUp * WINDUP.drop
           + Math.sin(game.time * 3 + p.slotIdx) * 0.008 * (1 - run);
         // 달릴수록 앞으로 숙이고, 전력 질주는 더 숙인다. 뒷걸음질은 뒤로 젖힌다.
-        body.rotation.x = (0.08 + 0.12 * run + 0.12 * sprint) * (1 - 1.6 * (p.backward || 0))
-          + p.acceleration * 0.01 + crouch * 0.28 - slide * 1.07 + windingUp * 0.12 - strike * 0.18 + tackle * 0.22;
+        body.rotation.x = (0.08 + 0.12 * run + 0.12 * sprint) * (1 - 1.6 * (p.backward || 0)) * (1 - busy)
+          + p.acceleration * 0.01 + crouch * 0.28 + (sliding ? sliding[4] : 0) + windingUp * WINDUP.lean + kickLean + pokeLean;
         // 다이빙은 공 쪽(diveDir)으로 몸을 눕히며 옆으로 날아간다.
-        body.rotation.z = p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35;
+        body.rotation.z = p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35 + (sliding ? -(p.foot || -1) * 0.25 * slide : 0);
         body.position.x = (p.diveDir || 1) * dive * 0.55;
         // 엉덩이와 어깨가 반대로 비틀린다.
         body.rotation.y = Math.sin(phase) * 0.1 * gait;
@@ -717,23 +784,33 @@
           const overLeg = stepover && sign === stepLeg ? stepover : 0;
           const dragLeg = drag && sign === (p.foot || -1) ? drag : 0;
           const kickLeg = sign === (p.foot || -1);
-          // 다리: 앞뒤 흔들기 + 앞으로 내딛는 동안 무릎을 크게 접는다.
-          const swing = Math.sin(legPhase) * gait * (0.5 + 0.42 * sprint + 0.15 * legRun);
-          const flex = gait * (0.45 + 0.9 * legRun + 0.45 * sprint) * Math.pow(Math.max(0, Math.cos(legPhase + 0.35)), 1.4)
-            + 0.12 * gait * Math.max(0, -Math.cos(legPhase));
-          let hipX = -swing - crouch * 0.38;
-          let kneeX = 0.06 + flex + crouch * 0.72;
-          if (kickLeg) {
-            hipX += legBack * 0.62 - strike * 1.45 * force - tackle * 0.85;
-            kneeX += legBack * 1.25 - strike * 0.2;
-          } else if (kicking || windingUp) {
-            kneeX += 0.22; // 디딤발은 살짝 굽힌다.
+          // 다리: 달리기 키프레임(왼발·오른발은 반 주기 차이)
+          const [runHip, runKnee] = gaitPose(legPhase / (Math.PI * 2));
+          let hipX = runHip - crouch * 0.38;
+          let kneeX = runKnee + crouch * 0.72;
+          if (kickPose) {
+            // 찬 다리는 키프레임대로 휘두르고, 디딤발은 굽혀 버틴다.
+            if (kickLeg) { hipX = kickPose[0] * force; kneeX = kickPose[1]; }
+            else kneeX = Math.max(kneeX, kickPose[2]);
           }
-          hipX -= slide * (sign === 1 ? 1.42 : 1.03);
-          if (!kickLeg) kneeX += slide * 0.62;
+          if (windingUp) {
+            const w = windingUp;
+            if (kickLeg) { hipX += (WINDUP.hip - hipX) * w; kneeX += (WINDUP.knee - kneeX) * w; }
+            else kneeX += (WINDUP.plantKnee - kneeX) * w;
+          }
+          if (tackling) {
+            if (kickLeg) { hipX = tackling[0]; kneeX = tackling[1]; }
+            else kneeX = Math.max(kneeX, tackling[2]);
+          }
+          if (sliding) {
+            // 앞다리(주발)는 쭉 뻗고, 뒷다리는 접어서 깔고 미끄러진다.
+            if (kickLeg) { hipX = sliding[0]; kneeX = sliding[1]; } else { hipX = sliding[2]; kneeX = sliding[3]; }
+          }
           hipX -= overLeg * 0.45 + dragLeg * (su < 0.5 ? 0.55 : -0.2);
           kneeX += overLeg * 0.5 + dragLeg * 0.15;
           let hipZ = sign * (0.04 + dive * 0.25 + crouch * 0.1 + overLeg * 0.55);
+          if (kickLeg && kickPose) hipZ -= sign * kickPose[6]; // 인사이드 패스는 발을 바깥으로, 크로스는 안쪽으로 감는다.
+          if (kickLeg && tackling) hipZ += sign * tackling[5];
           if (kickLeg) {
             // 플립플랩(바깥→안), 레인보우(뒤꿈치로 차올림), 크루이프(디딤발 뒤로 끌기), 공 띄우기(발등으로 툭)
             hipZ += sign * elastico * 0.6;
@@ -741,7 +818,7 @@
             hipX += rainbow * 0.7 - cruyff * 0.6 - flick * 0.9;
             hipZ -= sign * cruyff * 0.5;
             // 발리는 차는 다리를 공 높이까지 든다.
-            if (p.kickHigh > 0) hipX -= strike * Math.min(1.2, p.kickHigh * 1.1);
+            if (p.kickHigh > 0) hipX = Math.max(-2.3, hipX - strike * Math.min(0.8, p.kickHigh * 0.8));
             // 오버헤드킥: 차는 다리를 머리 위로 차올린다.
             hipX -= bc * 2.7;
           } else {
@@ -755,11 +832,13 @@
           hip.rotation.z = hipZ;
           knee.rotation.x = Math.max(0, kneeX);
 
-          // 팔: 다리와 반대로 흔들고, 뛸수록 팔꿈치를 90°까지 굽혀 힘차게 흔든다.
-          const pump = Math.sin(legPhase) * gait * (0.42 + 0.7 * sprint);
-          let armX = pump - fig.ready * 0.55 - (kickLeg ? -strike * 0.35 : strike * 0.5);
-          let armZ = sign * (0.12 + crouch * 0.32 + fig.ready * 0.25 + slide * 0.29 + (kickLeg ? 0 : (strike + legBack) * 0.75));
-          let elbowX = -(0.2 + 1.2 * legRun * (1 - busy * 0.6)) - fig.ready * 0.6 - jockey * 0.35;
+          // 팔: 같은 쪽 다리와 반대로 흔들고(다리가 앞이면 팔은 뒤), 뛸수록 팔꿈치를 90°까지 굽혀 힘차게 흔든다.
+          const armGain = 0.4 * wWalk + 0.6 * wJog + 0.78 * wSprint;
+          const balance = (kickPose ? kickPose[5] : 0) + windingUp * WINDUP.armOut;
+          let armX = -runHip * armGain - fig.ready * 0.55 + (kickLeg ? 0.3 * balance : -0.45 * balance);
+          let armZ = sign * (0.12 + crouch * 0.32 + fig.ready * 0.25 + (kickLeg ? 0.15 : 0.75) * balance + (tackling ? 0.35 : 0));
+          let elbowX = -(0.25 * wWalk + 1.2 * wJog + 1.55 * wSprint) * stepAmp - 0.2 - fig.ready * 0.6 - jockey * 0.35;
+          if (sliding) { armX += sliding[6] * 1.2; armZ += sign * 0.35 * sliding[6]; elbowX *= 0.3; } // 손으로 땅을 짚는다
           // 다이빙: 두 팔을 머리 위로 뻗는다.
           armZ += sign * dive * 2.55;
           elbowX *= 1 - dive;
