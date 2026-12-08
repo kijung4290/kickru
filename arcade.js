@@ -1582,6 +1582,7 @@
       b.owner.holding = false;
     }
     b.owner = p;
+    if (p.drib) p.drib.recv = null;
     b.keeperRead = false;
     b.pendingSave = null;
     b.spin = 0;
@@ -2841,13 +2842,16 @@
     // 드리블 중: 가려는 방향(p.wantDir)을 기억해 두면 다음 터치가 그쪽으로 공을 보낸다.
     // 공이 가려는 쪽에 있지 않은데 발도 닿지 않으면(공이 다른 쪽으로 굴러가는 중) 먼저 공으로 달려간다 → 공을 두고 혼자 꺾지 않는다.
     const ball = game.ball;
-    if (ball.owner === p && p.drib?.active && !p.holding && !p.skill && p.kick <= 0 && p.slide <= 0) {
+    if (ball.owner === p) {
       const want = Math.hypot(targetVx, targetVy);
+      p.wantDir = want > 0.5 ? Math.atan2(targetVy, targetVx) : null;
+      p.wantSpeed = want > 0.5 ? want : 0;
+    }
+    if (ball.owner === p && p.drib?.active && !p.drib.recv && !p.holding && !p.skill && p.kick <= 0 && p.slide <= 0) {
+      const want = Math.hypot(targetVx, targetVy);
+      const rx = ball.x - p.x, ry = ball.y - p.y;
       if (want > 0.5) {
         const wx = targetVx / want, wy = targetVy / want;
-        p.wantDir = Math.atan2(wy, wx);
-        p.wantSpeed = want;
-        const rx = ball.x - p.x, ry = ball.y - p.y;
         const ahead = rx * wx + ry * wy, side = -rx * wy + ry * wx;
         if (Math.hypot(rx, ry) > DRIB_REACH && (ahead < 0.3 || Math.abs(side) > 0.7)) {
           const tx = ball.x + ball.vx * 0.2 - wx * 0.3, ty = ball.y + ball.vy * 0.2 - wy * 0.3;
@@ -2862,8 +2866,18 @@
           targetVx = wx * cap;
           targetVy = wy * cap;
         }
-      } else p.wantDir = null;
-    } else if (ball.owner !== p) p.wantDir = null;
+      } else {
+        // 방향키를 놓아도 굴러가는 공을 두고 혼자 서지 않는다: 공 뒤 발 앞 자리(0.5m)로 따라가며 발바닥으로 세운다.
+        const bs = Math.hypot(ball.vx, ball.vy);
+        if (bs > 0.8) {
+          const ux = ball.vx / bs, uy = ball.vy / bs;
+          const along = rx * ux + ry * uy, side = -rx * uy + ry * ux;
+          const follow = clamp(bs + (along - 0.5) * 3, 0, p.speed * 1.05);
+          targetVx = ux * follow - uy * side * 2;
+          targetVy = uy * follow + ux * side * 2;
+        }
+      }
+    } else if (ball.owner !== p) { p.wantDir = null; p.wantSpeed = 0; }
     const wanted = Math.hypot(targetVx, targetVy);
     // 감속이 가속보다 빠르다. 조작 선수는 반응성을 위해 조금 더 민첩하다.
     const agile = p === game.controlled ? 1.15 : 1;
@@ -2964,7 +2978,7 @@
       }
 
       if (p === controlled) {
-        if (game.queued && b.owner === p) runQueued(p);
+        if (game.queued && b.owner === p && !p.drib?.recv) runQueued(p);
         const incoming = !b.owner && b.passTarget?.player === p;
         const ri = game.receiveInput;
         // 패스할 때 누르던 키에서 바뀌면 그때부터 사용자가 직접 움직인다.
@@ -3011,12 +3025,13 @@
           ({ vx, vy } = seekVelocity(p, spot.x, spot.y, p.speed * (sprint ? 1.28 : 1)));
         } else {
           const burst = (game.time < (p.burstUntil || 0) ? 1.12 : 1) * (p.holding ? 0.6 : 1);
-          const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * (b.owner === p ? 0.91 : 1) * burst;
+          p.ownMul = lerp(p.ownMul ?? 1, b.owner === p ? 0.91 : 1, 1 - Math.exp(-3 * dt));
+          const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * p.ownMul * burst;
           vx = input.x * speed;
           vy = input.y * speed;
         }
         // 가만히 서 있을 때는 공 쪽으로 몸을 돌린다.
-        const idleLook = !moving && !pressing && b.owner !== p ? Math.atan2(b.y - p.y, b.x - p.x) : null;
+        const idleLook = !moving && !pressing && (b.owner !== p || p.drib?.recv) ? Math.atan2(b.y - p.y, b.x - p.x) : null; // 받는 중에도 오는 공을 본다
         advancePlayer(p, vx, vy, dt, idleLook);
         p.shielding = guarding && b.owner === p; // 볼 보호 자세 (화면용)
         if (p.holding) {
@@ -3130,7 +3145,49 @@
       const gap = dist(b.x, b.y, spotX, spotY);
       // 손에 든 공, 개인기, 거의 서 있을 때(공이 발 가까이)는 발밑에 붙여 다룬다.
       const close = hands || o.skill || game.state !== "play" || (o.moving < 1.6 && (gap < 0.9 || Math.hypot(d.vx, d.vy) < 0.4));
-      if (close) {
+      if (d.recv && (hands || o.skill || game.state !== "play")) d.recv = null;
+      if (d.recv) {
+        // ── 받는 중: 공은 오던 힘 그대로 굴러오며 받는 발 쪽으로 살짝 휘어 들어온다. 발에 닿는 순간이 첫 터치. ──
+        const r = d.recv;
+        r.t += dt;
+        // 공은 제 속도로 구르며(잔디에 느려짐) 도착할 때 발이 있을 자리 쪽으로만 조금씩(초당 4rad) 휜다. 선수 속도를 얹지 않는다.
+        const gx = spotX - b.x, gy = spotY - b.y, gd = Math.hypot(gx, gy) || 0.001;
+        let rs = Math.hypot(r.vx, r.vy);
+        const tArr = Math.min(0.6, gd / Math.max(rs, 2));
+        const aim = Math.atan2(spotY + o.vy * tArr - b.y, spotX + o.vx * tArr - b.x), cur = rs > 0.1 ? Math.atan2(r.vy, r.vx) : aim;
+        const heading = cur + clamp(angleDiff(aim, cur), -4 * dt, 4 * dt);
+        if (b.z <= 0.12) rs = rollSpeedAfter(rs, dt);
+        rs = Math.max(rs, 2.5); // 거의 멈춘 공도 발까지는 굴러온다
+        r.vx = Math.cos(heading) * rs; r.vy = Math.sin(heading) * rs;
+        b.x += r.vx * dt; b.y += r.vy * dt;
+        b.z += r.vz * dt - GRAVITY * dt * dt / 2; r.vz -= GRAVITY * dt;
+        if (b.z <= 0.11) { b.z = 0.11; r.vz = r.vz < -1.5 ? -r.vz * 0.3 : 0; }
+        b.vx = r.vx; b.vy = r.vy; b.vz = r.vz;
+        // 발에 가장 가까워진 순간(더 가까워지지 않거나 몸 쪽으로 파고들 때) 닿은 것으로 본다
+        const nearest = gd < 0.16 + rs * dt || (r.gd != null && gd > r.gd && gd < 0.6) || dist(b.x, b.y, o.x, o.y) < 0.32;
+        // 공에서 멀어지는 쪽으로 달려가 버리면 받지 못한다: 공은 그대로 굴러가는 빈 공이 된다.
+        if (r.t > 0.15 && gd > 1.3 && r.gd != null && gd > r.gd) {
+          d.recv = null;
+          b.owner = null;
+          b.noPickup = 0.25;
+          b.lastTouch = o;
+          return;
+        }
+        r.gd = gd;
+        if ((nearest && b.z < 0.4) || r.t > 1.0) {
+          // 첫 터치: 오던 공의 힘을 대부분 죽이고, 달리고 있으면 가는 쪽으로 살짝 밀어 둔다. 서 있으면 발밑에 세운다.
+          d.recv = null;
+          const dir = o.wantDir ?? o.heading;
+          if (o.moving > 1.6 || o.wantSpeed > 1.6) {
+            d.active = true;
+            const push = Math.max(o.moving, o.wantSpeed * 0.7) + 1.0;
+            d.vx = Math.cos(dir) * push + (r.vx - o.vx) * 0.08;
+            d.vy = Math.sin(dir) * push + (r.vy - o.vy) * 0.08;
+            d.next = game.time + 0.2;
+          } else { d.active = false; d.vx = d.vy = 0; }
+          sfx("kick", 0.25);
+        }
+      } else if (close) {
         d.active = false;
         d.pending = null;
         const touch = 0.5 + 0.5 * Math.cos(o.stride * 2);
@@ -3165,7 +3222,12 @@
           const q = d.pending;
           d.pending = null;
           const wantDir = o.wantDir ?? o.heading;
-          if (q.type === "sole") { d.vx = o.vx * 0.85; d.vy = o.vy * 0.85; }
+          if (q.type === "sole") {
+            // 발바닥으로 세우기: 방향키를 놓았으면 공 속도를 크게 죽이고(두어 번이면 선다), 속도만 줄이는 중이면 그 속도로 맞춘다.
+            const bs = Math.hypot(d.vx, d.vy) || 1;
+            const keep = o.wantDir == null ? bs * 0.4 : Math.min(bs, o.wantSpeed || 0);
+            d.vx = d.vx / bs * keep; d.vy = d.vy / bs * keep;
+          }
           else if (q.cut) {
             // 방향 전환 컷: 몸은 아직 덜 돌았어도 공은 가려는 쪽으로 보낸다. 선수는 공을 따라 몸을 튼다.
             const cs = clamp(o.moving * 0.45 + (o.wantSpeed || o.moving) * 0.55 + 0.9, 1.6, 9);
@@ -3181,8 +3243,8 @@
             // N 걸음(T초) 뒤 공이 발 앞 자리(footSpot)에 오도록: 지금 몸 앞 a0 → footSpot까지 Δ = 세기·T − ½·감속·T²
             const a0 = (b.x - o.x) * fx + (b.y - o.y) * fy, T = q.steps * q.stepTime;
             // 가속 중이면 그만큼 선수가 더 다가오므로 더 멀리 민다
-            // 속도를 올리려는 중이면 곧 다가올 만큼(가속) 더 멀리 민다
-            const acc = clamp(Math.max(o.acceleration || 0, (o.wantSpeed ?? 0) > o.moving + 1 ? 5 : 0), 0, 8);
+            // 속도를 올리려는 중이면 곧 다가올 만큼 더 멀리 민다: 목표 속도까지 남은 차이 Δv를 금방 채우면 T초 동안 Δv·T 만큼 더 다가온다 (= ½·가속·T²)
+            const acc = clamp(2 * Math.max(0, (o.wantSpeed || o.moving) - o.moving) / Math.max(T, 0.2), 0, 10);
             const extra = clamp((q.footSpot - a0 + 0.5 * (rollDecel(o.moving + 0.6) + acc) * T * T) / T, 0.3, 6);
             d.vx = o.vx * 0.96 + fx * extra - fy * steer;
             d.vy = o.vy * 0.96 + fy * extra + fx * steer;
@@ -3206,7 +3268,7 @@
         // 멈추는 중인데 공이 계속 굴러가면 발을 뻗어 발바닥으로 세운다.
         // (방향키를 놓았거나 지금보다 느리게 가려 할 때만 — 속도를 올리는 중에 공을 세우지 않는다)
         const stopping = o.wantDir == null || (o.wantSpeed ?? 9) < o.moving - 0.5;
-        const brakeStop = stopping && o.moving < 3 && relV > 0.8 && along < 1.6 && along > 0;
+        const brakeStop = stopping && along < 1.6 && along > 0 && (o.wantDir == null ? sp > 0.8 : relV > 0.8);
         const turningNow = offCourse || Math.abs(wantSide) > 0.5;
         const reach = Math.hypot(rx, ry);
         const reachable = reach < DRIB_REACH; // 방향 전환·옆으로 벗어난 공은 다리가 닿을 때만
@@ -3272,8 +3334,7 @@
         b.vx = d.vx;
         b.vy = d.vy;
       }
-      b.z = hands ? 1.05 : 0.11;
-      b.vz = 0;
+      if (!d.recv) { b.z = hands ? 1.05 : 0.11; b.vz = 0; }
       b.rot += dist(b.x, b.y, previousX, previousY) / 0.11;
       if (Math.abs(b.x) > HALF_L || Math.abs(b.y) > HALF_W + 0.25) {
         b.owner = null;
@@ -3450,17 +3511,30 @@
         }
         if (!fromMate) game.passStreak[best.team === "home" ? "away" : "home"] = 0;
         // 감독 모드의 조작 전환은 monHasBall이 맡는다. 선수 모드는 늘 내 선수만 조작한다.
+        const inc = { vx: b.vx, vy: b.vy, vz: b.vz, z: b.z };
         monHasBall(best);
         b.assist = false;
-        // 첫 터치: 오던 공의 힘을 대부분 죽이고 달리는 방향으로 살짝 밀어 둔다.
+        // 받기: 공을 발로 끌어오지 않는다. 공은 오던 대로 굴러와 발에 닿고, 그때 첫 터치를 한다 (updateBall의 d.recv).
         const d = best.drib || (best.drib = { active: false, vx: 0, vy: 0, next: 0 });
-        if (best.moving > 1.6) {
-          d.active = true;
-          d.vx = best.vx + (b.vx - best.vx) * 0.12 + Math.cos(best.heading) * 1.4;
-          d.vy = best.vy + (b.vy - best.vy) * 0.12 + Math.sin(best.heading) * 1.4;
-          d.next = game.time + 0.25;
+        d.active = false;
+        const reachIn = dist(b.x, b.y, best.x, best.y);
+        if (!best.holding && reachIn > 0.55) {
+          d.recv = { vx: inc.vx, vy: inc.vy, vz: inc.vz, t: 0 };
+          b.vx = inc.vx; b.vy = inc.vy; b.vz = inc.vz; b.z = inc.z;
+          // 받는 발 동작이 공이 닿을 때 최고점이 되게 (닿기까지 걸릴 시간을 어림)
+          const close = Math.max(3, Math.hypot(inc.vx - best.vx, inc.vy - best.vy));
+          const tHit = clamp((reachIn - 0.45) / close, 0.04, 0.6);
+          best.tapType = "close"; best.tapFoot = best.foot || -1;
+          best.tapDur = Math.max(TAP_TIME, tHit + 0.1); best.tapHit = tHit / best.tapDur; best.tapT = best.tapDur;
+        } else {
+          if (best.moving > 1.6) {
+            d.active = true;
+            d.vx = best.vx + (inc.vx - best.vx) * 0.12 + Math.cos(best.heading) * 1.4;
+            d.vy = best.vy + (inc.vy - best.vy) * 0.12 + Math.sin(best.heading) * 1.4;
+            d.next = game.time + 0.25;
+          }
+          best.tapType = "close"; best.tapFoot = best.foot || -1; best.tapDur = TAP_TIME; best.tapHit = 0.45; best.tapT = TAP_TIME; // 첫 터치
         }
-        best.tapType = "close"; best.tapFoot = best.foot || -1; best.tapDur = TAP_TIME; best.tapT = TAP_TIME; // 첫 터치
         b.passFrom = null;
       }
     }
