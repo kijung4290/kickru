@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   // 고정 데이터는 arcade-data.js에 있다.
-  const { HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, BALL_ROLL_DECEL, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, DRIBBLE_DECEL, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS } = window.KickruArcadeData;
+  const { HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, ROLL_C, ROLL_K, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS } = window.KickruArcadeData;
 
   /* ─────────────────────────── 기본 상수 ─────────────────────────── */
   const LENGTH_STORE = "kickru-arcade-length";
@@ -1070,6 +1070,28 @@
     }
   }
 
+  // ── 땅볼 구르기 (실제 공처럼) ──
+  // 잔디 위 공의 감속 dv/dt = −(c + k·v²): c는 구름 저항, k·v²는 공기·잔디 끌림.
+  // v = s·tan(θ), s = √(c/k) 로 두면 θ가 일정한 빠르기(√(c·k))로 줄어들어 식이 딱 떨어진다.
+  // 비 오는 날 젖은 잔디는 구름 저항이 줄어 공이 미끄러지듯 더 굴러간다.
+  const rollC = () => ROLL_C * (game.weather === "rain" ? 0.78 : 1);
+  const rollDecel = (v) => rollC() + ROLL_K * v * v;
+  // 속도 v인 공이 dt초 구른 뒤의 속도
+  function rollSpeedAfter(v, dt) {
+    const c = rollC(), s = Math.sqrt(c / ROLL_K);
+    return Math.max(0, s * Math.tan(Math.atan(v / s) - Math.sqrt(c * ROLL_K) * dt));
+  }
+  // L m 굴러가서 arrive 속도로 도착하려면 처음에 몇 m/s로 차야 하나: v0² = (arrive² + c/k)·e^(2kL) − c/k
+  function rollLaunch(L, arrive) {
+    const q = rollC() / ROLL_K;
+    return Math.sqrt((arrive * arrive + q) * Math.exp(2 * ROLL_K * L) - q);
+  }
+  // 처음 속도 v0인 공이 arrive 속도가 될 때까지 걸리는 시간
+  function rollTime(v0, arrive) {
+    const c = rollC(), s = Math.sqrt(c / ROLL_K);
+    return (Math.atan(v0 / s) - Math.atan(arrive / s)) / Math.sqrt(c * ROLL_K);
+  }
+
   // 땅볼 패스가 받는 선수에게 도착할 때의 속도(m/s). 사용자 패스(어시스트)는 더 빠르고 또렷하다.
   const isAssisted = (p, mate) => p === game.controlled && p.team === "home" && !!mate;
   function groundArrive(type, power, assisted) {
@@ -1090,8 +1112,7 @@
         return clamp(2 * Math.sqrt(2 * GRAVITY * apex) / GRAVITY, 0.3, 3);
       }
       const arrive = groundArrive(type, power, isAssisted(p, mate));
-      const v0 = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * L);
-      return clamp((v0 - arrive) / BALL_ROLL_DECEL, 0.15, 3);
+      return clamp(rollTime(rollLaunch(L, arrive), arrive), 0.15, 3);
     };
     let lead = 0;
     if (mate) {
@@ -1145,7 +1166,7 @@
     } else {
       // 땅볼 패스: 세게 찰수록 빠르게 도착한다. 아주 세게 찬 패스(80% 이상)는 살짝 튀며 간다.
       const arrive = groundArrive(type, power, assisted);
-      speed = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * length);
+      speed = rollLaunch(length, arrive);
       if (!assisted && power != null && power > 0.8) lift = (power - 0.8) * 6;
     }
     // 상대 박스 안으로 띄우면 크로스, 그 밖 로빙은 로빙 동작
@@ -2808,6 +2829,7 @@
   const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
   // look: 천천히 움직이거나 서 있을 때 바라볼 방향(보통 공). 없으면 가는 방향을 본다.
+  const DRIB_REACH = 0.85; // 드리블 중 방향을 틀며 공을 건드릴 수 있는 거리(m, 몸 중심에서)
   // 한 걸음 주기(왼발·오른발 한 번씩)에 나아가는 거리(m): 걷기 1.45 → 조깅 4.0 → 전력 질주 5.2 (모션 캡처 발 움직임으로 잰 값)
   function gaitCycleLen(v) {
     const walk = clamp(1 - (v - 1.8) / 0.9, 0, 1), sprint = clamp((v - 5.6) / 1.1, 0, 1);
@@ -2816,6 +2838,32 @@
 
   function advancePlayer(p, targetVx, targetVy, dt, look = null) {
     const previousSpeed = p.moving;
+    // 드리블 중: 가려는 방향(p.wantDir)을 기억해 두면 다음 터치가 그쪽으로 공을 보낸다.
+    // 공이 가려는 쪽에 있지 않은데 발도 닿지 않으면(공이 다른 쪽으로 굴러가는 중) 먼저 공으로 달려간다 → 공을 두고 혼자 꺾지 않는다.
+    const ball = game.ball;
+    if (ball.owner === p && p.drib?.active && !p.holding && !p.skill && p.kick <= 0 && p.slide <= 0) {
+      const want = Math.hypot(targetVx, targetVy);
+      if (want > 0.5) {
+        const wx = targetVx / want, wy = targetVy / want;
+        p.wantDir = Math.atan2(wy, wx);
+        p.wantSpeed = want;
+        const rx = ball.x - p.x, ry = ball.y - p.y;
+        const ahead = rx * wx + ry * wy, side = -rx * wy + ry * wx;
+        if (Math.hypot(rx, ry) > DRIB_REACH && (ahead < 0.3 || Math.abs(side) > 0.7)) {
+          const tx = ball.x + ball.vx * 0.2 - wx * 0.3, ty = ball.y + ball.vy * 0.2 - wy * 0.3;
+          const tl = Math.hypot(tx - p.x, ty - p.y) || 1;
+          const sp = Math.max(want, Math.hypot(ball.vx, ball.vy) + 1);
+          targetVx = (tx - p.x) / tl * sp;
+          targetVy = (ty - p.y) / tl * sp;
+        } else if (Math.hypot(rx, ry) <= DRIB_REACH && ahead < 0.15) {
+          // 공보다 앞서 달려 나가지 않는다: 공이 발끝 밑(15cm 안)·뒤로 오면 공보다 빨리 가지 않게 늦춰서 공이 다시 발 앞으로 나오게 한다.
+          const vb = ball.vx * wx + ball.vy * wy;
+          const cap = clamp(vb + (ahead - 0.05) * 8, 0, want);
+          targetVx = wx * cap;
+          targetVy = wy * cap;
+        }
+      } else p.wantDir = null;
+    } else if (ball.owner !== p) p.wantDir = null;
     const wanted = Math.hypot(targetVx, targetVy);
     // 감속이 가속보다 빠르다. 조작 선수는 반응성을 위해 조금 더 민첩하다.
     const agile = p === game.controlled ? 1.15 : 1;
@@ -3090,15 +3138,25 @@
         const lateral = Math.sin(o.stride) * run * 0.17;
         const reach = hands ? 0.3 : ahead;
         const k = 1 - Math.exp(-(gap > 0.6 && !hands ? 7 : 14) * dt);
-        b.x = lerp(b.x, o.x + forwardX * reach - forwardY * lateral * (1 - hands), k);
-        b.y = lerp(b.y, o.y + forwardY * reach + forwardX * lateral * (1 - hands), k);
+        const tx = o.x + forwardX * reach - forwardY * lateral * (1 - hands), ty = o.y + forwardY * reach + forwardX * lateral * (1 - hands);
+        if (hands) { b.x = lerp(b.x, tx, k); b.y = lerp(b.y, ty, k); }
+        else {
+          // 몸 중심 기준 각도·거리를 따로 옮긴다: 뒤에 있던 공은 몸을 가로지르지 않고 발로 끌어 둘레를 돌아 앞으로 온다.
+          const ra = Math.atan2(b.y - o.y, b.x - o.x), rr = Math.hypot(b.x - o.x, b.y - o.y);
+          const ta = Math.atan2(ty - o.y, tx - o.x), tr = Math.hypot(tx - o.x, ty - o.y);
+          const da = angleDiff(ta, ra);
+          const na = ra + clamp(da * k, -11 * dt, 11 * dt);
+          const nr = Math.max(0.3, lerp(rr, tr, k));
+          b.x = o.x + Math.cos(na) * nr;
+          b.y = o.y + Math.sin(na) * nr;
+        }
         b.vx = o.vx;
         b.vy = o.vy;
       } else {
         // 터치 사이에는 공이 혼자 굴러가며 잔디에 느려진다. 선수가 따라잡으면 주발로 다시 툭 친다.
         if (!d.active) { d.active = true; d.vx = o.vx; d.vy = o.vy; }
         const sp = Math.hypot(d.vx, d.vy);
-        const slow = sp > 0 ? Math.max(0, 1 - DRIBBLE_DECEL * dt / sp) : 0;
+        const slow = sp > 0 ? rollSpeedAfter(sp, dt) / sp : 0;
         d.vx *= slow; d.vy *= slow;
         b.x += d.vx * dt;
         b.y += d.vy * dt;
@@ -3106,17 +3164,26 @@
         if (d.pending && game.time >= d.pending.at) {
           const q = d.pending;
           d.pending = null;
+          const wantDir = o.wantDir ?? o.heading;
           if (q.type === "sole") { d.vx = o.vx * 0.85; d.vy = o.vy * 0.85; }
-          else {
-            const fx = Math.cos(o.heading), fy = Math.sin(o.heading);
+          else if (q.cut) {
+            // 방향 전환 컷: 몸은 아직 덜 돌았어도 공은 가려는 쪽으로 보낸다. 선수는 공을 따라 몸을 튼다.
+            const cs = clamp(o.moving * 0.45 + (o.wantSpeed || o.moving) * 0.55 + 0.9, 1.6, 9);
+            d.vx = Math.cos(wantDir) * cs;
+            d.vy = Math.sin(wantDir) * cs;
+          } else {
+            // 가려는 쪽이 몸 방향과 조금 다르면(0.55rad 안) 그쪽으로 민다.
+            const dir = Math.abs(angleDiff(wantDir, o.heading)) < 0.55 ? wantDir : o.heading;
+            const fx = Math.cos(dir), fy = Math.sin(dir);
             // 공이 옆으로 벗어나 있으면 몸 앞 가운데 쪽으로 살짝 모아 민다
             const sd = -(b.x - o.x) * fy + (b.y - o.y) * fx;
             const steer = clamp(-sd * 1.6, -0.9, 0.9);
             // N 걸음(T초) 뒤 공이 발 앞 자리(footSpot)에 오도록: 지금 몸 앞 a0 → footSpot까지 Δ = 세기·T − ½·감속·T²
             const a0 = (b.x - o.x) * fx + (b.y - o.y) * fy, T = q.steps * q.stepTime;
             // 가속 중이면 그만큼 선수가 더 다가오므로 더 멀리 민다
-            const acc = clamp(o.acceleration || 0, 0, 8);
-            const extra = clamp((q.footSpot - a0 + 0.5 * (DRIBBLE_DECEL + acc) * T * T) / T, 0.3, 6);
+            // 속도를 올리려는 중이면 곧 다가올 만큼(가속) 더 멀리 민다
+            const acc = clamp(Math.max(o.acceleration || 0, (o.wantSpeed ?? 0) > o.moving + 1 ? 5 : 0), 0, 8);
+            const extra = clamp((q.footSpot - a0 + 0.5 * (rollDecel(o.moving + 0.6) + acc) * T * T) / T, 0.3, 6);
             d.vx = o.vx * 0.96 + fx * extra - fy * steer;
             d.vy = o.vy * 0.96 + fy * extra + fx * steer;
           }
@@ -3124,7 +3191,10 @@
         const rx = b.x - o.x, ry = b.y - o.y;
         const along = rx * forwardX + ry * forwardY, side = -rx * forwardY + ry * forwardX;
         const ballDir = Math.atan2(d.vy, d.vx);
-        const offCourse = sp > 1 && Math.abs(angleDiff(ballDir, o.heading)) > 0.55; // 몸을 틀었다 (방향 전환 터치)
+        // 가려는 방향(방향키) 기준으로 본다: 몸이 다 돌기 전에도 공이 다른 쪽으로 가고 있으면 바로 방향 전환 터치를 준비한다.
+        const wantDir = o.wantDir ?? o.heading;
+        const wantSide = -rx * Math.sin(wantDir) + ry * Math.cos(wantDir);
+        const offCourse = sp > 1 && Math.abs(angleDiff(ballDir, wantDir)) > 0.55; // 몸을 틀었다 (방향 전환 터치)
         // ── 발 박자에 맞춘 터치 ──
         // 걸음 박자(p.gaitPhase)에서 왼발은 0, 오른발은 0.5일 때 가장 앞으로 뻗는다.
         // 다음에 뻗는 발이 0.16초 안에 오고, 그때 공이 그 발 앞에 있을 때만 그 순간에 맞춰 친다 → 발 움직임과 공이 함께 간다.
@@ -3134,26 +3204,36 @@
         const relV = (d.vx * forwardX + d.vy * forwardY) - o.moving;         // 공이 선수보다 앞서 나가는 속도
         const strongFoot = o.foot || -1;
         // 멈추는 중인데 공이 계속 굴러가면 발을 뻗어 발바닥으로 세운다.
-        const brakeStop = o.moving < 3 && relV > 0.8 && along < 1.6 && along > 0;
-        const turningNow = offCourse || Math.abs(side) > 0.5;
-        const reachable = Math.hypot(rx, ry) < 0.8; // 방향 전환·옆으로 벗어난 공은 다리가 닿을 때만
+        // (방향키를 놓았거나 지금보다 느리게 가려 할 때만 — 속도를 올리는 중에 공을 세우지 않는다)
+        const stopping = o.wantDir == null || (o.wantSpeed ?? 9) < o.moving - 0.5;
+        const brakeStop = stopping && o.moving < 3 && relV > 0.8 && along < 1.6 && along > 0;
+        const turningNow = offCourse || Math.abs(wantSide) > 0.5;
+        const reach = Math.hypot(rx, ry);
+        const reachable = reach < DRIB_REACH; // 방향 전환·옆으로 벗어난 공은 다리가 닿을 때만
+        const escaping = (rx * d.vx + ry * d.vy) / (reach || 1) - (rx * o.vx + ry * o.vy) / (reach || 1) > 0.8; // 공이 몸에서 멀어지는 중
         let plan = null;
         if (!d.pending && game.time >= d.next) {
+          const tStrong = nextIn(strongFoot === 1 ? 0 : 0.5);
+          const strongMiss = along + relV * tStrong - 0.5 * rollDecel(sp) * tStrong * tStrong <= footSpot - 0.28;
           for (const [foot, t] of [[1, nextIn(0)], [-1, nextIn(0.5)]]) {
             if (t > 0.16) continue;
-            const predAlong = along + relV * t - 0.5 * DRIBBLE_DECEL * t * t; // 공은 잔디에 느려진다
+            const predAlong = along + relV * t - 0.5 * rollDecel(sp) * t * t; // 공은 잔디에 느려진다
             const behind = predAlong <= footSpot - 0.28;
             const inFront = !behind && predAlong < footSpot + 0.32;
             if (turningNow || brakeStop) {
+              // 공이 있는 쪽 발을 먼저 고르되, 반대 발이 훨씬 빨리 오면 그 발로 (박자를 놓쳐 공이 멀어지지 않게)
               const ballSide = Math.abs(side) < 0.06 || (side > 0) === (foot === 1);
-              if (reachable && (ballSide || behind) && (!plan || t < plan.t)) plan = { foot, t };
+              const cost = t + (ballSide || behind ? 0 : 0.12);
+              if (reachable && t <= 0.2 && (!plan || cost < plan.cost)) plan = { foot, t, cost };
               continue;
             }
             // 달릴 때는 주발로, 천천히 몰 때는 양발로 번갈아. 공이 몸 밑으로 들어오려 하면 어느 발이든.
-            const footOK = foot === strongFoot || o.moving < 3.6 || behind;
+            const footOK = foot === strongFoot || o.moving < 3.6 || behind || strongMiss;
             if ((inFront || behind) && footOK && (!plan || t < plan.t)) plan = { foot, t };
           }
           if (!plan && along < 0.18) plan = { foot: side >= 0 ? 1 : -1, t: 0.05 }; // 공이 몸 밑: 박자와 상관없이 바로
+          // 방향을 트는데 공이 발에서 벗어나려 한다: 박자를 기다리지 않고 공 쪽 발을 바로 뻗는다.
+          if (!plan && turningNow && reachable && escaping && reach > 0.6) plan = { foot: side >= 0 ? 1 : -1, t: 0.05 };
         }
         if (plan) {
           // 터치 종류를 고른다:
@@ -3165,14 +3245,14 @@
           let type, foot = plan.foot;
           if (braking) type = "sole";
           else if (turning) {
-            const turnLeft = angleDiff(o.heading, ballDir) > 0; // 공이 가던 쪽보다 왼쪽으로 몸을 틀었다
+            const turnLeft = angleDiff(wantDir, ballDir) > 0; // 공이 가던 쪽보다 왼쪽으로 몸을 틀었다
             // 방향 전환은 공이 있는 쪽 발(plan.foot)로 친다. 그 발로 어느 쪽으로 보내느냐에 따라 인사이드/아웃사이드.
             type = turnLeft === (foot === -1) ? "inside" : "outside"; // 오른발 인사이드는 공을 왼쪽으로 보낸다
           } else if (o.moving < 3.6) type = "close";
           else type = o.moving > 6.8 ? "knock" : "push";
           // 미는 세기: N 걸음 뒤에 공이 다시 발 앞으로 오도록 (선수 기준 공 위치 x(t) = 세기·t − ½·감속·t² 가 0이 되는 때 = N 걸음)
           // 천천히 1걸음마다 · 달리며 2걸음 · 질주 4걸음 · 슛·패스 모으는 중엔 1걸음
-          const accel = (o.acceleration || 0) > 2;
+          const accel = (o.acceleration || 0) > 2 || (o.wantSpeed ?? 0) > o.moving + 1;
           const steps = charging || type === "close" || accel ? 1 : type === "knock" ? 4 : 2;
           const extra = 0; // 실제 세기는 미는 순간 공 위치로 정한다 (pending.steps)
           // 공을 발 쪽으로 당기지 않는다 (순간이동 없음). 옆으로 많이 벗어났을 때만 살짝 모아 준다.
@@ -3184,7 +3264,7 @@
           const t = Math.max(0.04, plan.t);
           o.tapType = type; o.tapFoot = foot;
           o.tapDur = Math.max(TAP_TIMES[type], t + 0.1); o.tapHit = t / o.tapDur; o.tapT = o.tapDur;
-          d.pending = { at: game.time + t, type, steps, stepTime, footSpot };
+          d.pending = { at: game.time + t, type, steps, stepTime, footSpot, cut: type === "inside" || type === "outside" };
           d.next = game.time + t + 0.08;
         }
         // 선수가 갑자기 서서 공이 멀어졌는데 공도 거의 멈췄으면 발로 끌어온다.
@@ -3229,8 +3309,8 @@
         b.vy *= 0.82;
       } else {
         b.vz = 0;
-        // 비 오는 날 젖은 잔디는 공이 덜 느려져 미끄러지듯 굴러간다
-        const roll = Math.max(0, 1 - BALL_ROLL_DECEL * (game.weather === "rain" ? 0.78 : 1) * dt / (speed || 1));
+        // 땅에서 구르는 공: 구름 저항 + 속도² 끌림 (비 오는 날은 덜 느려진다)
+        const roll = speed > 0 ? rollSpeedAfter(speed, dt) / speed : 0;
         b.vx *= roll;
         b.vy *= roll;
       }

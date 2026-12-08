@@ -2,7 +2,7 @@
 // 사용법: node tests/run.mjs [장면이름…]     (예: node tests/run.mjs pass-assist offside)
 // 필요: Node 20 이상, Google Chrome. 환경 변수 CHROME 로 Chrome 경로를 바꿀 수 있다. SOFTWARE_GL=1 이면 그래픽카드 없이 돈다.
 import { spawn } from "node:child_process";
-import { readFileSync, readdirSync, mkdtempSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -32,9 +32,11 @@ const scenes = readdirSync(join(here, "scenarios")).filter((f) => f.endsWith(".j
 
 const server = spawn(process.execPath, ["server.js"], { cwd: root, env: { ...process.env, PORT: String(PORT) }, stdio: "ignore" });
 const gl = process.env.SOFTWARE_GL ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"];
+// 점검마다 만든 임시 Chrome 프로필(수십 MB)은 끝나면 지운다 — 쌓이면 디스크가 찬다.
+const profileDir = mkdtempSync(join(tmpdir(), "kr-test-"));
 const debugPort = 9400 + Math.floor(Math.random() * 300);
 const chrome = spawn(CHROME, ["--headless=new", ...gl, "--window-size=1280,720", "--autoplay-policy=no-user-gesture-required",
-  `--remote-debugging-port=${debugPort}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "kr-test-"))}`, "about:blank"], { stdio: "ignore" });
+  `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`, "about:blank"], { stdio: "ignore" });
 
 let ws;
 for (let i = 0; i < 60 && !ws; i++) {
@@ -83,5 +85,7 @@ for (const name of scenes) {
   console.log(line);
 }
 ws.close(); chrome.kill(); server.kill();
+await Promise.race([new Promise((r) => chrome.once("exit", r)), new Promise((r) => setTimeout(r, 3000))]);
+try { rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch {}
 console.log(failed ? `\n${failed}개 실패` : "\n모두 통과");
 process.exit(failed ? 1 : 0);

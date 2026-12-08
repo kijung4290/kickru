@@ -15,7 +15,9 @@
 
   const GRAVITY = 9.81;
 
-  const BALL_ROLL_DECEL = 4.5;
+  // 땅볼 구르기: 감속 = 구름 저항 ROLL_C(m/s², 일정) + 공기·잔디 끌림 ROLL_K·v² (빠른 공일수록 크게)
+  // 빠르게 찬 공은 처음에 빨리 느려지고, 느리게 구르는 공은 오래 굴러간다.
+  const ROLL_C = 1.8, ROLL_K = 0.012;
 
   // 키는 물리 키(e.code)로 읽는다. 한글 입력 상태에서도 S가 "ㄴ"으로 바뀌지 않는다.
   const LAYOUTS = {
@@ -111,8 +113,7 @@
     { name: "월드클래스", speed: 1.05, react: 0.75, tackle: 0.08, pass: 0, gk: 0.06, shot: 0.85 },
   ];
 
-  // 드리블: 굴러가는 공이 잔디에 느려지는 정도(m/s²)와 툭 치는 동작 시간(초)
-  const DRIBBLE_DECEL = 5;
+  // 드리블: 툭 치는 동작 시간(초). 드리블 중인 공도 땅볼과 같은 방식(ROLL_C·ROLL_K)으로 구른다.
 
   const TAP_TIME = 0.22;
 
@@ -169,5 +170,5 @@
   // 연습 모드 종류
   const DRILLS = { shoot: "슛 연습", freekick: "프리킥 연습", duel: "1대1 연습" };
 
-  window.KickruArcadeData = { HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, BALL_ROLL_DECEL, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, DRIBBLE_DECEL, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS };
+  window.KickruArcadeData = { HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, ROLL_C, ROLL_K, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS };
 })();
