@@ -957,7 +957,7 @@
       const d = Math.hypot(dx, dy);
       if (d < 2 || d > (isLobbed(type) ? 58 : 46)) continue;
       const forwardWeight = isThrough(type) ? 5 : 2;
-      let score = (dx / d) * forward * (aimLength > 0.3 ? 0.6 : forwardWeight);
+      let score = (dx / d) * forward * (aimLength > 0.3 ? (aim.soft ? 1.4 : 0.6) : forwardWeight);
       if (aimLength > 0.3) {
         // 노린 방향 ±70° 안의 동료에게만 보낸다. 그 밖의 동료는 크게 감점해서,
         // 콘 안에 아무도 없을 때만 각도가 가장 가까운 동료가 고른다 (빈 공간으로는 보내지 않는다).
@@ -1056,6 +1056,13 @@
     }
   }
 
+  // 땅볼 패스가 받는 선수에게 도착할 때의 속도(m/s). 사용자 패스(어시스트)는 더 빠르고 또렷하다.
+  const isAssisted = (p, mate) => p === game.controlled && p.team === "home" && !!mate;
+  function groundArrive(type, power, assisted) {
+    if (assisted) return power == null ? 9.5 : 8 + power * 5;
+    return power == null ? (isThrough(type) ? 5.6 : 5) : 3.5 + power * 7.5;
+  }
+
   // 패스가 향할 지점: 받는 동료가 공이 도착할 때 있을 자리 (스루 패스는 그 앞 공간).
   function passAimPoint(p, type, mate, aim, power) {
     const forward = dirOf(p.team);
@@ -1068,7 +1075,7 @@
         const apex = type === "lob" ? clamp(L * 0.12, 2.2, 7) + force * 2.5 : clamp(L * 0.07, 1.4, 4) + force * 1.2;
         return clamp(2 * Math.sqrt(2 * GRAVITY * apex) / GRAVITY, 0.3, 3);
       }
-      const arrive = power == null ? (isThrough(type) ? 5.6 : 5) : 3.5 + power * 7.5;
+      const arrive = groundArrive(type, power, isAssisted(p, mate));
       const v0 = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * L);
       return clamp((v0 - arrive) / BALL_ROLL_DECEL, 0.15, 3);
     };
@@ -1100,7 +1107,7 @@
     const mate = requestedTarget || pickPassTarget(p, type, aim, power);
     const { tx, ty } = passAimPoint(p, type, mate, aim, power);
     // 어시스트 패스: 사용자가 찬 패스는 동료에게 닿도록 도와준다 (빠른 땅볼, 상대가 끊기 어려움, 첫 터치 안정).
-    const assisted = p === game.controlled && p.team === "home" && !!mate;
+    const assisted = isAssisted(p, mate);
     const dx = tx - p.x, dy = ty - p.y;
     const length = Math.hypot(dx, dy);
     if (length < 0.1) return;
@@ -1119,9 +1126,7 @@
       speed = clamp(length / ((lift + fall) / GRAVITY), 2, 30);
     } else {
       // 땅볼 패스: 세게 찰수록 빠르게 도착한다. 아주 세게 찬 패스(80% 이상)는 살짝 튀며 간다.
-      const arrive = assisted
-        ? (power == null ? 7.5 : 6.5 + power * 5)
-        : power == null ? (isThrough(type) ? 5.6 : 5) : 3.5 + power * 7.5;
+      const arrive = groundArrive(type, power, assisted);
       speed = Math.sqrt(arrive * arrive + 2 * BALL_ROLL_DECEL * length);
       if (!assisted && power != null && power > 0.8) lift = (power - 0.8) * 6;
     }

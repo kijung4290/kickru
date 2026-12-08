@@ -845,12 +845,26 @@
     };
     // 준비 동작(차기 직전): 디딤발을 굽히고 찰 다리를 뒤로 크게 빼며, 반대 팔을 벌려 균형을 잡는다.
     const WINDUP = { hip: .8, knee: 1.6, plantKnee: .38, lean: .14, drop: .07, armOut: .85 };
-    // 서서 하는 태클(찌르기): [진행도, 태클 다리 엉덩이, 무릎, 디딤 무릎, 상체 숙임, 몸 낮춤, 다리 바깥 벌림]
-    const POKE = [[0,0,.2,.2,0,0,0],[.35,-1.05,.1,.68,.3,.13,.35],[.6,-.95,.15,.62,.26,.12,.3],[1,-.08,.2,.2,.04,0,0]];
+    // 서서 하는 태클(블록·찌르기): 디딤 다리를 깊게 굽히며 몸을 낮춰 앞으로 런지하고, 태클 다리를 앞·옆으로 길게 뻗는다.
+    // 두 팔은 넓게 벌려 균형을 잡고, 몸 전체가 공 쪽으로 반 걸음 나갔다가 돌아온다.
+    // [진행도, 태클 다리 엉덩이, 무릎, 디딤 무릎, 상체 숙임, 몸 낮춤, 다리 바깥 벌림, 디딤 엉덩이, 런지 거리(m), 팔 벌림]
+    const POKE = [
+      [0,   -.25, .55, .4,  .14, .05, .05, -.15, .05, .3],
+      [.28, -1.25,.1,  1.25,.55, .32, .5,  -.85, .45, 1],
+      [.6,  -1.15,.18, 1.15,.5,  .3,  .42, -.78, .42, .9],
+      [1,   -.15, .35, .3,  .06, .03, .02, -.05, .05, .15],
+    ];
     // 슬라이딩 태클: 미끄러지며 낮아짐 → 엉덩이로 미끄러지며 앞다리는 쭉, 뒷다리는 접어 깔기 → 일어나기
     // [진행도, 앞다리 엉덩이, 앞다리 무릎, 뒷다리 엉덩이, 뒷다리 무릎, 상체(음수 = 뒤로 눕힘), 몸 낮춤, 팔 짚기]
     // (상체를 뒤로 눕히면 골반도 함께 기울어 다리가 앞으로 들리므로, 엉덩이 각에서 상체 각을 빼 앞다리가 땅과 나란하게 한다)
-    const SLIDE = [[0,-.6,.3,-.2,.5,.1,.1,0],[.15,-.95,.08,-.4,1.3,-.6,.45,.6],[.6,-.62,.05,-.2,1.45,-.95,.58,.9],[.85,-.85,.4,-.5,1.7,-.6,.45,.6],[1,-.3,.4,-.4,.6,0,.05,0]];
+    // 엉덩이가 땅(0.15m)에 닿도록 낮추고, 앞다리는 잔디와 나란히(엉덩이 + 상체 ≈ -1.6), 뒷다리는 깊게 접는다.
+    const SLIDE = [
+      [0,   -.75, .45, -.1,  .75, .12, .12, 0],
+      [.14, -.95, .15, -.35, 1.5, -.45, .55, .7],
+      [.5,  -.85, .04, -.25, 1.95,-.75, .74, 1],
+      [.8,  -.9,  .15, -.35, 1.9, -.65, .7,  .95],
+      [1,   -.35, .7,  -.5,  1.4, .1,  .32, .25],
+    ];
 
     // ── 실사 선수 모형 (Quaternius Ultimate Modular Characters, CC0) ──
     // 서 있기·걷기·달리기(앞·뒤·옆)는 모형에 담긴 동작 클립으로 움직이고, 클립에 없는 축구 동작
@@ -1286,6 +1300,10 @@
         // 준비 동작: 사용자가 슛을 모으는 중이거나 AI가 차기 직전
         const windingUp = Math.max(game.charging && p === game.controlled ? game.charge : 0, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
         const tackling = p.tackle > 0 && !slide ? sampleKeys(POKE, 1 - p.tackle / 0.38, false) : null;
+        if (tackling) {
+          root.position.x += Math.cos(p.heading) * tackling[7];
+          root.position.z -= Math.sin(p.heading) * tackling[7];
+        }
         const sliding = p.slide > 0 ? sampleKeys(SLIDE, 1 - p.slide / 0.62, false) : null;
         const busy = Math.max(slide, dive, kicking, windingUp * 0.85, tackling ? 1 : 0);
         const gait = legRun * (1 - busy) * (1 - jockey * 0.45) * (1 - fig.cheer * 0.2);
@@ -1317,7 +1335,7 @@
         body.rotation.x = (0.08 + 0.12 * run + 0.12 * sprint) * (1 - 1.6 * (p.backward || 0)) * (1 - busy)
           + p.acceleration * 0.01 + crouch * 0.28 + (sliding ? sliding[4] : 0) + windingUp * WINDUP.lean + kickLean + pokeLean;
         // 다이빙은 공 쪽(diveDir)으로 몸을 눕히며 옆으로 날아간다.
-        body.rotation.z = p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35 + (sliding ? -(p.foot || -1) * 0.25 * slide : 0);
+        body.rotation.z = p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35 + (sliding ? -(p.foot || -1) * 0.38 * slide : 0);
         body.position.x = (p.diveDir || 1) * dive * 0.55;
         // 엉덩이와 어깨가 반대로 비틀린다.
         body.rotation.y = Math.sin(phase) * 0.1 * gait;
@@ -1365,7 +1383,7 @@
           }
           if (tackling) {
             if (kickLeg) { hipX = tackling[0]; kneeX = tackling[1]; }
-            else kneeX = Math.max(kneeX, tackling[2]);
+            else { hipX = tackling[6]; kneeX = Math.max(kneeX, tackling[2]); }
           }
           if (sliding) {
             // 앞다리(주발)는 쭉 뻗고, 뒷다리는 접어서 깔고 미끄러진다.
@@ -1376,6 +1394,7 @@
           let hipZ = sign * (0.04 + dive * 0.25 + crouch * 0.1 + overLeg * 0.55);
           if (kickLeg && kickPose) hipZ -= sign * kickPose[6]; // 인사이드 패스는 발을 바깥으로, 크로스는 안쪽으로 감는다.
           if (kickLeg && tackling) hipZ += sign * tackling[5];
+          if (sliding && !kickLeg) hipZ += sign * 0.55 * slide; // 뒷다리 무릎이 옆으로 눕는다
           if (kickLeg) {
             // 플립플랩(바깥→안), 레인보우(뒤꿈치로 차올림), 크루이프(디딤발 뒤로 끌기), 공 띄우기(발등으로 툭)
             hipZ += sign * elastico * 0.6;
@@ -1401,9 +1420,13 @@
           const armGain = 0.4 * wWalk + 0.6 * wJog + 0.78 * wSprint;
           const balance = (kickPose ? kickPose[5] : 0) + windingUp * WINDUP.armOut;
           let armX = -runHip * armGain - fig.ready * 0.55 + (kickLeg ? 0.3 * balance : -0.45 * balance);
-          let armZ = sign * (0.12 + crouch * 0.32 + fig.ready * 0.25 + (kickLeg ? 0.15 : 0.75) * balance + (tackling ? 0.35 : 0));
+          let armZ = sign * (0.12 + crouch * 0.32 + fig.ready * 0.25 + (kickLeg ? 0.15 : 0.75) * balance + (tackling ? 0.95 * tackling[8] : 0));
+          if (tackling) armX += (kickLeg ? 0.55 : -0.65) * tackling[8]; // 태클 다리 쪽 팔은 뒤로, 반대 팔은 앞으로
           let elbowX = -(0.25 * wWalk + 1.2 * wJog + 1.55 * wSprint) * stepAmp - 0.2 - fig.ready * 0.6 - jockey * 0.35;
-          if (sliding) { armX += sliding[6] * 1.2; armZ += sign * 0.35 * sliding[6]; elbowX *= 0.3; } // 손으로 땅을 짚는다
+          if (sliding) {
+            if (kickLeg) { armX -= sliding[6] * 1.05; armZ += sign * 0.7 * sliding[6]; elbowX = elbowX * 0.4 - 0.55 * sliding[6]; } // 앞으로 들어 균형
+            else { armX += sliding[6] * 1.35; armZ += sign * 0.45 * sliding[6]; elbowX *= 0.2; } // 뒤쪽 땅을 짚는다
+          }
           // 다이빙: 두 팔을 머리 위로 뻗는다.
           armZ += sign * dive * 2.55;
           elbowX *= 1 - dive;
@@ -1434,7 +1457,7 @@
         }
         // 실사 모형에 섞을 비율: 클립에 없는 동작일수록 기본 인형의 관절 자세를 따른다.
         fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slide, dive, jp, fallen, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
-        fig.wArm = Math.min(1, Math.max(dive, jp, fallen, fig.cheer, holding, fig.overhead, bc, fig.shield, slide, fig.ready, kicking * 0.8, windingUp * 0.8));
+        fig.wArm = Math.min(1, Math.max(dive, jp, fallen, fig.cheer, holding, fig.overhead, bc, fig.shield, slide, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8));
         fig.wSpine = Math.min(1, Math.max(slide, dive, fallen, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch));
         root.updateMatrixWorld(true);
         if (fig.sk) driveSkinned(fig, animDt);
