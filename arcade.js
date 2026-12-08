@@ -2930,6 +2930,7 @@
       const close = hands || o.skill || game.state !== "play" || (o.moving < 1.6 && (gap < 0.9 || Math.hypot(d.vx, d.vy) < 0.4));
       if (close) {
         d.active = false;
+        d.pending = null;
         const touch = 0.5 + 0.5 * Math.cos(o.stride * 2);
         const ahead = 0.37 + run * (0.28 + 0.37 * touch);
         const lateral = Math.sin(o.stride) * run * 0.17;
@@ -2947,13 +2948,29 @@
         d.vx *= slow; d.vy *= slow;
         b.x += d.vx * dt;
         b.y += d.vy * dt;
+        // 예약된 터치: 발이 공에 닿는 순간에 그때의 달리는 속도 기준으로 민다.
+        if (d.pending && game.time >= d.pending.at) {
+          const q = d.pending;
+          d.pending = null;
+          if (q.type === "sole") { d.vx = o.vx * 0.85; d.vy = o.vy * 0.85; }
+          else {
+            const extra = Math.sqrt(2 * DRIBBLE_DECEL * q.lead);
+            const fx = Math.cos(o.heading), fy = Math.sin(o.heading);
+            d.vx = o.vx * 0.96 + fx * extra; d.vy = o.vy * 0.96 + fy * extra;
+          }
+        }
         const rx = b.x - o.x, ry = b.y - o.y;
         const along = rx * forwardX + ry * forwardY, side = -rx * forwardY + ry * forwardX;
         const ballDir = Math.atan2(d.vy, d.vx);
         const offCourse = sp > 1 && Math.abs(angleDiff(ballDir, o.heading)) > 0.55; // 몸을 틀었다 (방향 전환 터치)
         // 멈추는 중인데 공이 계속 굴러가면 발을 뻗어 발바닥으로 세운다.
-        const brakeStop = o.moving < 2.6 && sp - o.moving > 1.2 && along < 1.5 && along > 0;
-        if (game.time >= d.next && (along < footSpot + 0.08 || Math.abs(side) > 0.5 || offCourse || brakeStop)) {
+        const brakeStop = o.moving < 3 && (d.vx * forwardX + d.vy * forwardY) - o.moving > 0.8 && along < 1.6 && along > 0;
+        // 발이 공에 닿기까지(약 0.1초) 선수가 다가가는 거리만큼 미리 터치를 시작한다 (공이 몸 밑으로 들어가지 않게).
+        const closing = Math.max(0, o.moving - (d.vx * forwardX + d.vy * forwardY));
+        const reachAhead = footSpot + 0.08 + closing * 0.24 * 0.45;
+        // 방향 전환·옆으로 벗어난 공은 다리가 닿는 거리(약 1m) 안에 들어올 때까지 기다렸다가 친다.
+        const reachable = Math.hypot(rx, ry) < 0.8;
+        if (!d.pending && game.time >= d.next && (along < reachAhead || ((Math.abs(side) > 0.5 || offCourse) && reachable) || brakeStop)) {
           // 터치 종류를 고른다:
           //  멈추는 중(공이 선수보다 빠름) → 발바닥으로 세우기 / 몸을 틀었다 → 인사이드·아웃사이드 컷
           //  천천히 → 양발로 번갈아 툭툭 / 달리며 → 발등으로 밀기 / 질주 → 길게 치고 달리기
@@ -2965,20 +2982,26 @@
           if (braking) type = "sole";
           else if (turning) {
             const turnLeft = angleDiff(o.heading, ballDir) > 0; // 공이 가던 쪽보다 왼쪽으로 몸을 틀었다
-            type = turnLeft === (strong === -1) ? "inside" : "outside"; // 오른발 인사이드는 공을 왼쪽으로 보낸다
+            // 방향 전환은 공이 있는 쪽 발로 친다 (몸을 가로질러 뻗지 않는다). 그 발로 어느 쪽으로 보내느냐에 따라 인사이드/아웃사이드.
+            if (Math.abs(side) > 0.06) foot = side > 0 ? 1 : -1;
+            type = turnLeft === (foot === -1) ? "inside" : "outside"; // 오른발 인사이드는 공을 왼쪽으로 보낸다
           } else if (o.moving < 3.6) { type = "close"; d.alt = !d.alt; if (d.alt) foot = -strong; }
           else type = o.moving > 6.8 ? "knock" : "push";
           const lead = charging ? 0.12
             : type === "close" ? 0.1 + run * 0.25 : type === "push" ? 0.2 + run * 0.42 : type === "knock" ? 0.45 + run * 0.42
             : type === "sole" ? 0 : 0.22 + run * 0.35;
-          const extra = Math.sqrt(2 * DRIBBLE_DECEL * lead);
-          const latF = foot * 0.09; // 치는 발 쪽
-          b.x = lerp(b.x, o.x + forwardX * footSpot - forwardY * latF, 0.65);
-          b.y = lerp(b.y, o.y + forwardY * footSpot + forwardX * latF, 0.65);
-          if (type === "sole") { d.vx = o.vx * 0.85; d.vy = o.vy * 0.85; }
-          else { d.vx = o.vx * 0.96 + forwardX * extra; d.vy = o.vy * 0.96 + forwardY * extra; }
-          d.next = game.time + (type === "close" ? 0.16 : 0.2);
-          o.tapType = type; o.tapFoot = foot; o.tapDur = TAP_TIMES[type]; o.tapT = o.tapDur; // 화면: 종류별 터치 동작
+          // 공을 발 쪽으로 당기지 않는다 (순간이동 없음). 옆으로 많이 벗어났을 때만 살짝 모아 준다.
+          if (Math.abs(side) > 0.35) {
+            const pull = (Math.abs(side) - 0.35) * Math.sign(side) * 0.5;
+            b.x += forwardY * pull; b.y -= forwardX * pull;
+          }
+          o.tapType = type; o.tapFoot = foot; o.tapDur = TAP_TIMES[type]; o.tapT = o.tapDur; // 화면: 종류별 터치 동작 (발이 공으로 뻗음)
+          // 화면의 발이 공에 닿는 순간(동작의 45%)에 민다. 그동안 공은 굴러가던 대로, 선수는 다가간다.
+          // 방향 전환 컷은 몸과 공이 빨리 벌어지므로 더 일찍(30%) 맞힌다.
+          const hitAt = type === "inside" || type === "outside" ? 0.3 : 0.45;
+          o.tapHit = hitAt;
+          d.pending = { at: game.time + o.tapDur * hitAt, type, lead };
+          d.next = game.time + Math.max(o.tapDur * hitAt + 0.08, type === "close" ? 0.16 : 0.2);
         }
         // 선수가 갑자기 서서 공이 멀어졌는데 공도 거의 멈췄으면 발로 끌어온다.
         if (o.moving < 1.6 && Math.hypot(d.vx, d.vy) < 0.4) { d.vx = d.vy = 0; }

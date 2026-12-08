@@ -965,7 +965,7 @@
     const _q1 = new T.Quaternion(), _q2 = new T.Quaternion(), _q3 = new T.Quaternion();
     const UP = new T.Vector3(0, 1, 0);
     const _w = Array.from({ length: 8 }, () => new T.Vector3()); // driveSkinned 임시 벡터
-    const _tapL = new T.Vector3(), _tapD = new T.Vector3(), _tapQ = new T.Quaternion(), _tapQ2 = new T.Quaternion();
+    const _tapL = new T.Vector3(), _tapD = new T.Vector3(), _tapT = new T.Vector3(), _tapQ = new T.Quaternion(), _tapQ2 = new T.Quaternion();
     // 드리블 터치 종류별 자세 (모션 캡처 위에 더함): f 허벅지 앞으로, a 몸 안쪽으로(음수 = 바깥), s 정강이 펴기, yaw 발끝 바깥으로, pitch 발끝 들기
     const TAP_POSE = {
       push:    { f: 0.6,  a: 0,    s: 0.55, yaw: 0,    pitch: 0 },
@@ -1355,15 +1355,26 @@
         const left = _tapL.set(-Math.sin(p.heading), 0, -Math.cos(p.heading)); // 몸 왼쪽 (세계)
         const kneeP = low.getWorldPosition(_w[0]), hipP = upB.getWorldPosition(_w[1]);
         const shinOld = foot.getWorldPosition(_w[4]).sub(kneeP);
-        // 허벅지: 앞으로 내밀고, 인사이드는 몸 안쪽(반대 발 쪽)으로, 아웃사이드는 바깥으로
-        const thigh = _w[2].subVectors(kneeP, hipP).normalize().addScaledVector(fwd, pose.f * tapW).addScaledVector(left, -sgn * pose.a * tapW);
-        aimBone(upB, thigh, 1);
-        low.getWorldPosition(_w[0]);
-        const thighNew = _w[2].subVectors(_w[0], upB.getWorldPosition(_w[1])).normalize();
-        const shin = _w[5].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1)); // 뼈 +Y = 무릎→발목
-        if (pose.sole) shin.lerp(_w[6].copy(fwd).multiplyScalar(0.65).add(_tapD.set(0, -0.75, 0)).normalize(), tapW); // 발바닥을 공 위에
-        else shin.lerp(thighNew, pose.s * tapW).addScaledVector(fwd, 0.25 * tapW);
-        aimBone(low, shin, 1);
+        // 발목이 갈 곳: 공 바로 뒤(인사이드는 공의 바깥쪽 옆, 아웃사이드는 안쪽 옆), 발바닥 세우기는 공 위.
+        const bb = game.ball;
+        const target = _tapT.set(bb.x, 0.1, -bb.y).addScaledVector(fwd, pose.sole ? -0.04 : -0.17);
+        const lat = p.tapType === "inside" || p.tapType === "close" ? 0.07 : p.tapType === "outside" ? -0.07 : 0;
+        target.addScaledVector(left, sgn * lat);
+        if (pose.sole) target.y = 0.27;
+        // 두 관절 IK: 엉덩이(H)·무릎(K)·발목(A). 무릎은 앞쪽으로 굽는다.
+        const L1 = kneeP.distanceTo(hipP), L2 = s.shinLen[sgn];
+        const toA = _w[2].subVectors(target, hipP);
+        let dA = toA.length();
+        dA = Math.min(Math.max(dA, Math.abs(L1 - L2) + 0.02), L1 + L2 - 0.005);
+        toA.normalize();
+        const along = (L1 * L1 - L2 * L2 + dA * dA) / (2 * dA);
+        const hgt = Math.sqrt(Math.max(0, L1 * L1 - along * along));
+        const pole = _w[5].copy(fwd).addScaledVector(UP, 0.15).addScaledVector(toA, -fwd.dot(toA)).normalize();
+        const kneeT = _w[6].copy(hipP).addScaledVector(toA, along).addScaledVector(pole, hgt);
+        const ankleT = _tapD.copy(hipP).addScaledVector(toA, dA);
+        aimBone(upB, _w[2].subVectors(kneeT, hipP), tapW);
+        const kneeNow = low.getWorldPosition(_w[0]);
+        aimBone(low, _w[2].subVectors(ankleT, kneeNow), tapW);
         const shinNew = _w[6].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1));
         const tip = low.getWorldPosition(_w[7]).addScaledVector(shinNew, s.shinLen[sgn]);
         foot.position.copy(foot.parent.worldToLocal(tip));
@@ -1489,7 +1500,9 @@
         const windingUp = Math.max(game.charging && p === game.controlled ? game.charge : 0, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
         const tackling = p.tackle > 0 && !slide ? sampleKeys(POKE, 1 - p.tackle / 0.38, false) : null;
         // 드리블 터치(툭): 0.22초 동안 솟았다 내려오는 곡선. 다른 큰 동작 중에는 쓰지 않는다.
-        const tap = p.tapT > 0 && !p.kickAnim && !slide && !tackling ? Math.sin(Math.PI * (1 - p.tapT / (p.tapDur || 0.22))) : 0;
+        // 맞히는 순간(tapHit, 보통 45%)에 발이 공에 닿도록 그 순간을 최고점으로 하는 곡선
+        const tapU = p.tapT > 0 ? 1 - p.tapT / (p.tapDur || 0.22) : 0, tapHit = p.tapHit || 0.45;
+        const tap = p.tapT > 0 && !p.kickAnim && !slide && !tackling ? Math.sin(Math.PI * 0.5 * (tapU < tapHit ? tapU / tapHit : 1 + (tapU - tapHit) / (1 - tapHit))) : 0;
         fig.tapW = tap;
         if (tackling) {
           root.position.x += Math.cos(p.heading) * tackling[7];
