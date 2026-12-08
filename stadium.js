@@ -169,7 +169,8 @@
     scene.background = new T.Color(0xbacbd6);
     scene.fog = new T.FogExp2(0xb2c4cd, 0.0028);
     const camera = new T.PerspectiveCamera(39, 1, 0.2, 310);
-    scene.add(new T.HemisphereLight(0xfff6ea, 0x6f8a6a, 1.55));
+    const hemi = new T.HemisphereLight(0xfff6ea, 0x6f8a6a, 1.55);
+    scene.add(hemi);
     // 반대편에서 비추는 약한 역광이 선수 윤곽을 살린다.
     const rim = new T.DirectionalLight(0xcfe3ff, 0.75);
     rim.position.set(40, 30, -45);
@@ -762,6 +763,80 @@
       cardMesh.position.set(who.x, 2.35 + Math.sin(game.time * 5) * 0.04, -who.y);
       cardMesh.quaternion.copy(camera.quaternion);
     }
+    // 날씨·시간대: 밤은 어두운 하늘에 조명탑 빛(위에서 비추는 흰 빛), 비는 흐린 하늘·젖은 잔디·빗줄기
+    const ATMOS = {
+      day:   { bg: 0xbacbd6, fog: 0xb2c4cd, exp: 1.18, sky: 0xfff6ea, ground: 0x6f8a6a, hemi: 1.55, sunColor: 0xffe5bd, sun: 2.6, rim: 0.75, sunPos: [-36, 57, 29] },
+      night: { bg: 0x09111d, fog: 0x0c1522, exp: 1.08, sky: 0xc7d6ff, ground: 0x26332a, hemi: 0.75, sunColor: 0xf3f6ff, sun: 2.5, rim: 1.15, sunPos: [6, 72, 10] },
+    };
+    const RAIN = 1400;
+    const rainPos = new Float32Array(RAIN * 6);
+    const rainSeed = Array.from({ length: RAIN }, () => [Math.random() * 90 - 45, Math.random() * 26, Math.random() * 60 - 30, 18 + Math.random() * 8]);
+    const rainGeo = own(new T.BufferGeometry());
+    rainGeo.setAttribute("position", new T.BufferAttribute(rainPos, 3).setUsage(T.DynamicDrawUsage));
+    const rain = new T.LineSegments(rainGeo, own(new T.LineBasicMaterial({ color: 0xb9c8dc, transparent: true, opacity: 0.38 })));
+    rain.frustumCulled = false;
+    rain.visible = false;
+    scene.add(rain);
+    let rainLast = 0;
+    function setAtmosphere(weather = "clear", time = "day") {
+      const a = ATMOS[time] || ATMOS.day, wet = weather === "rain";
+      scene.background.setHex(wet ? (time === "night" ? 0x0b121b : 0x8d99a3) : a.bg);
+      scene.fog.color.setHex(wet ? (time === "night" ? 0x0e1621 : 0x8f9aa3) : a.fog);
+      scene.fog.density = wet ? 0.0048 : 0.0028;
+      renderer.toneMappingExposure = a.exp * (wet ? 0.92 : 1);
+      hemi.color.setHex(a.sky); hemi.groundColor.setHex(a.ground); hemi.intensity = a.hemi * (wet ? 0.85 : 1);
+      sun.color.setHex(a.sunColor); sun.intensity = a.sun * (wet ? 0.7 : 1); sun.position.set(...a.sunPos);
+      rim.intensity = a.rim;
+      // 젖은 잔디: 조금 더 어둡고 반들거린다
+      grass.color.setHex(wet ? 0xcfd8cf : 0xffffff);
+      grass.roughness = wet ? 0.64 : 0.88;
+      grass.needsUpdate = true;
+      rain.visible = wet;
+    }
+    function updateRain() {
+      if (!rain.visible) return;
+      const dt = Math.min(0.1, Math.max(0, game.time - rainLast));
+      rainLast = game.time;
+      const cx = target.x, cz = target.z;
+      for (let i = 0; i < RAIN; i++) {
+        const d = rainSeed[i];
+        d[1] -= d[3] * dt;
+        if (d[1] < 0) { d[1] += 26; d[0] = Math.random() * 90 - 45; d[2] = Math.random() * 60 - 30; }
+        const x = cx + d[0], z = cz + d[2];
+        rainPos.set([x, d[1], z, x + 0.06, d[1] + 0.55, z + 0.03], i * 6);
+      }
+      rainGeo.attributes.position.needsUpdate = true;
+    }
+
+    // 프리킥 궤적 미리보기: 슛을 모으는 동안 공이 날아갈 길을 점선으로 (감아차기면 휘어 들어가게)
+    const pathN = 40;
+    const pathGeo = own(new T.BufferGeometry());
+    pathGeo.setAttribute("position", new T.BufferAttribute(new Float32Array(pathN * 3), 3).setUsage(T.DynamicDrawUsage));
+    const pathLine = new T.Line(pathGeo, own(new T.LineDashedMaterial({ color: 0xfff1a8, dashSize: 0.35, gapSize: 0.25, transparent: true, opacity: 0.9, depthTest: false })));
+    pathLine.renderOrder = 18;
+    pathLine.frustumCulled = false;
+    pathLine.visible = false;
+    scene.add(pathLine);
+    function updatePath() {
+      const a = game.shotAim;
+      pathLine.visible = !!(a && a.setPiece && a.from);
+      if (!pathLine.visible) return;
+      const sx = a.from.x, sy = a.from.y, ex = a.x, ey = a.y;
+      const len = Math.hypot(ex - sx, ey - sy) || 1;
+      const nx = -(ey - sy) / len, ny = (ex - sx) / len;         // 경기장 기준 옆 방향
+      const apex = Math.max(a.z, 1.1) + 0.6 + len * 0.02;
+      const bend = (a.curve || 0) * Math.min(2.2, len * 0.09);    // 처음엔 바깥으로 나갔다가 휘어 들어온다
+      const pos = pathGeo.attributes.position;
+      for (let i = 0; i < pathN; i++) {
+        const u = i / (pathN - 1);
+        const side = -bend * Math.sin(Math.PI * u) * (1 - u * 0.35);
+        const x = sx + (ex - sx) * u + nx * side, y = sy + (ey - sy) * u + ny * side;
+        const z = 0.11 + (a.z - 0.11) * u + (apex - Math.max(a.z, 0.11)) * 4 * u * (1 - u) * 0.9;
+        pos.setXYZ(i, x, z, -y);
+      }
+      pos.needsUpdate = true;
+      pathLine.computeLineDistances();
+    }
     const trailTint = { power: 0xffb36b, finesse: 0x7dd3fc, trivela: 0x67e8f9, shot: 0xffffff, chip: 0xfde68a };
     function updateTrail(b) {
       const speed = Math.hypot(b.vx, b.vy);
@@ -858,10 +933,17 @@
       } else if (view === "replay") {
         // 리플레이: 공 가까이 낮은 곳에서 천천히 돌며 비춘다.
         const r = game.replay;
-        const a = (r?.angle || 0) + (r?.t || 0) * 0.25;
         desiredTarget.set(b.x, Math.max(0.9, b.z), -b.y);
-        desiredEye.set(b.x + Math.sin(a) * 9.5, 2.6, -b.y + Math.cos(a) * 9.5);
-        fov = 40;
+        if ((r?.u || 0) > 0.5) {
+          // 두 번째 각도: 골대 뒤 그물 너머에서 날아오는 공을 정면으로
+          const gs = r.goalSide || 1;
+          desiredEye.set(gs * 60, 2.3, -b.y * 0.25);
+          fov = 34;
+        } else {
+          const a = (r?.angle || 0) + (r?.t || 0) * 0.25;
+          desiredEye.set(b.x + Math.sin(a) * 9.5, 2.6, -b.y + Math.cos(a) * 9.5);
+          fov = 40;
+        }
       } else if (view === "goal") {
         desiredTarget.set(scorer.x, 1.1, -scorer.y);
         desiredEye.set(scorer.x*0.96, 4.6*narrow, -scorer.y+11*narrow);
@@ -1761,6 +1843,8 @@
       updateKickFx();
       updateAimMark();
       updateCard();
+      updateRain();
+      updatePath();
       rippleNets();
       aimCamera(elapsed, first);
       renderer.render(scene,camera);
@@ -1773,6 +1857,7 @@
         return { x: (projected.x + 1) / 2 * viewW, y: (1 - projected.y) / 2 * viewH, visible: Math.abs(projected.z) < 1 };
       },
       resize(w,h){ viewW=w; viewH=h; renderer.setPixelRatio(perf.ratio); renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix(); },
+      setAtmosphere,
       dispose(){ disposed = true; for(const {batch} of batches) batch.dispose(); blobs.dispose(); resources.forEach(r=>r.dispose()); renderer.dispose(); renderer.forceContextLoss(); }
     };
   }

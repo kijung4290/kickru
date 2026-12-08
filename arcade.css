@@ -891,3 +891,21 @@ body.is-manager-mode .arc-career-fab {
 }
 /* 전체 화면에서는 안전 영역(노치)만큼 띄운다 */
 .arc-overlay:fullscreen { padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) 0 env(safe-area-inset-left, 0); }
+
+/* ── 경기 종료: 최우수 선수·평점 ─────────────────────────── */
+.arc-motm {
+  margin: 10px 0 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.4);
+  font-size: 14px;
+  text-align: center;
+}
+.arc-motm b { color: #fde047; margin: 0 4px; }
+.arc-motm span { color: #cbd5e1; font-size: 12px; }
+.arc-ratings { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.arc-ratings h4 { margin: 0 0 4px; font-size: 12px; color: #94a3b8; font-weight: 700; }
+.arc-ratings div div { display: flex; justify-content: space-between; font-size: 13px; padding: 2px 0; }
+.arc-ratings b { color: #f8fafc; }
+.arc-goal-list small { color: #94a3b8; }

@@ -134,6 +134,29 @@
   const diff = () => DIFFS[game?.difficulty ?? 1];
   const aiMul = (p, key) => (p.team === "away" ? diff()[key] : key === "tackle" || key === "gk" ? 0 : 1);
 
+  // 소리 효과(sound.js)와 해설 음성(브라우저 내장 한국어 음성)
+  const sfx = (type, ...a) => window.KickruSound?.play(type, ...a);
+  const VOICE_STORE = "kickru-arcade-voice", WEATHER_STORE = "kickru-arcade-weather", TIME_STORE = "kickru-arcade-time";
+  const loadPref = (key, fallback) => { try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; } };
+  const savePref = (key, v) => { try { localStorage.setItem(key, v); } catch (e) {} };
+  let lastVoiceAt = -9;
+  function speak(text, prio) {
+    if (!game || game.voice !== "on" || !window.speechSynthesis) return;
+    // 너무 자주 읽지 않는다: 중요한 말(우선순위 2 이상)이거나 3초가 지났을 때만
+    if (prio < 2 && game.time - lastVoiceAt < 3) return;
+    const clean = text.replace(/[\u{1F000}-\u{1FFFF}\u2600-\u27BF]/gu, "").replace(/\(.*?\)/g, "").trim();
+    if (!clean) return;
+    try {
+      if (prio >= 3 || window.speechSynthesis.speaking && prio >= 2) window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = "ko-KR"; u.rate = 1.12; u.pitch = 1; u.volume = 0.95;
+      const ko = window.speechSynthesis.getVoices().find((v) => v.lang && v.lang.startsWith("ko"));
+      if (ko) u.voice = ko;
+      window.speechSynthesis.speak(u);
+      lastVoiceAt = game.time;
+    } catch (e) {}
+  }
+
   function loadSkinnedPref() {
     try { return localStorage.getItem(MODEL_STORE) !== "light"; } catch (e) { return true; }
   }
@@ -350,6 +373,10 @@
       matchSeconds: loadMatchLength(),
       useSkinned: loadSkinnedPref(),
       difficulty: loadDifficulty(),
+      voice: loadPref(VOICE_STORE, "on"),
+      weather: loadPref(WEATHER_STORE, "clear"),   // clear | rain
+      timeOfDay: loadPref(TIME_STORE, "day"),       // day | night
+      highlights: [],     // 골 장면 다시보기 (경기 뒤 하이라이트)
       runCalls: {},       // 팀별 침투 요청 {at, until}
       advantage: null,    // 어드밴티지 진행 중 {team, fouler, spot, start, until}
       sentOff: [],        // 퇴장당한 선수 (경기장에서 빠짐)
@@ -831,6 +858,7 @@
 
   function onKeyDown(e) {
     if (!game || e.altKey || e.ctrlKey || e.metaKey) return;
+    window.KickruSound?.resume();
     if (e.code === "KeyF" && !e.repeat && !actionOf(e.code)) { e.preventDefault(); return toggleFullscreen(); }
     const shiftCode = e.code === "ShiftLeft" || e.code === "ShiftRight";
     if (!e.repeat && ((e.code === "KeyE" && e.shiftKey) || (shiftCode && pressed.has("KeyE")))) {
@@ -1089,6 +1117,7 @@
     b.vz = lift;
     b.spin = spin;
     b.kickKind = kind; // 화면 효과(공 궤적 색 등)에 쓴다
+    sfx("kick", force, kind);
     b.chip = false;
     b.keeperRead = false;
     b.pendingSave = null;
@@ -2056,6 +2085,7 @@
     const userTakes = team === "home" && (game.mode === "manager" || sp.taker === game.focus);
     const hint = userTakes ? (kind === "penalty" ? "방향키로 노리고 D(K) 슛" : "S·W·A(J·L·I) 패스 · D(K) 슛") : (team === "home" ? game.myName : game.oppName);
     showBanner(name, hint, 2);
+    if (kind === "freekick" || kind === "penalty") sfx("whistle", kind === "penalty", kind === "penalty" ? 1 : 2);
     if (kind !== "goalkick" && kind !== "corner") game.events.push({ minute: matchMinute(), text: `${name} (${team === "home" ? game.myName : game.oppName})` });
   }
 
@@ -2232,11 +2262,24 @@
     const frames = game.replayBuf.slice(-100);
     game.replayBuf = [];
     if (frames.length < 10) return false;
-    game.replay = { frames, t: 0, kickoff, angle: rand(-0.6, 0.6) };
+    const list = game.players.slice(); // 나중에 선수가 퇴장해도 같은 선수에게 다시 입히도록 함께 기억한다
+    game.replay = { frames, list, t: 0, kickoff, angle: rand(-0.6, 0.6), goalSide: Math.sign(game.ball.x) || 1 };
+    if (game.highlights.length < 8) game.highlights.push({ frames, list, goalSide: game.replay.goalSide, label: game.goals[game.goals.length - 1] });
     game.state = "replay";
     for (const p of game.players) p.cheer = null;
-    showBanner("REPLAY", "Enter 건너뛰기", 99);
+    showBanner("REPLAY", "중계 각도 → 골대 뒤 각도 · Enter 건너뛰기", 99);
     return true;
+  }
+
+  // 경기 뒤 하이라이트: 골 장면을 차례로 보여 준다.
+  function playHighlights(i = 0) {
+    const h = game.highlights[i];
+    if (!h) { game.state = "finished"; showFinishPanel(); return; }
+    dom.modal.classList.remove("is-show");
+    game.state = "replay";
+    game.replay = { frames: h.frames, list: h.list, t: 0, angle: rand(-0.6, 0.6), goalSide: h.goalSide, highlight: i };
+    const g = h.label;
+    showBanner(`하이라이트 ${i + 1}/${game.highlights.length}`, g ? `${g.minute}' ${g.ownGoal ? "자책골" : g.name}${g.assist ? " (도움 " + g.assist + ")" : ""} · Enter 다음` : "Enter 다음", 99);
   }
 
   function updateReplay(dt) {
@@ -2247,10 +2290,12 @@
     let i = 0;
     while (i < frames.length - 1 && frames[i + 1].t <= t0) i++;
     const fr = frames[i];
-    game.players.forEach((p, j) => {
+    (r.list || game.players).forEach((p, j) => {
+      if (!fr.players[j]) return;
       REPLAY_FIELDS.forEach((k, n) => { p[k] = fr.players[j][n]; });
       p.kickType = fr.kinds[j];
     });
+    r.u = (i + 1) / frames.length; // 진행도 (화면: 앞쪽 절반은 중계 각도, 뒤쪽은 골대 뒤 각도)
     const b = game.ball;
     b.owner = null;
     [b.x, b.y, b.z] = fr.ball;
@@ -2261,6 +2306,7 @@
     const r = game.replay;
     game.replay = null;
     hideBanner();
+    if (r && r.highlight != null) { playHighlights(r.highlight + 1); return; }
     resetPositions(game, r?.kickoff || "home");
     game.state = "play";
     say("킥오프로 경기가 다시 시작됩니다.", 1);
@@ -2308,6 +2354,7 @@
 
   function restartBehind() {
     const b = game.ball;
+    if (["shot", "power", "finesse", "trivela", "chip"].includes(b.kickKind) && game.time - (b.kickT || 0) < 3) sfx("ooh"); // 아쉽게 빗나간 슛
     const last = b.lastTouch;
     const attackingSide = teamAttacking(b.x > 0 ? 1 : -1);
     const sx = b.x > 0 ? 1 : -1, sy = Math.sign(b.y || 1);
@@ -2340,11 +2387,15 @@
       game.stats.onTargetOpp++;
     }
     if (scorer && !ownGoal) scorer.goals++;
+    const lp = scorer && !ownGoal ? scorer.lastPass : null;
+    const assister = lp && game.time - lp.t < 15 && lp.from && lp.from !== scorer && lp.from.team === scorer.team ? lp.from : null;
+    if (assister) assister.assists = (assister.assists || 0) + 1;
     game.goals.push({
       team: team === "home" ? "my" : "opp",
       playerId: scorer?.playerId || null,
       name: scorer?.name || "선수",
       ownGoal,
+      assist: assister?.name || null,
       minute: matchMinute(),
     });
     game.events.push({
@@ -2360,6 +2411,7 @@
     game.charging = false;
     game.passCharge = game.passPreview = null;
     stopActions();
+    sfx("net"); sfx("roar", team === "home" ? 1 : 0.65);
     // 공은 바로 멈추지 않고 골망 안으로 들어가 출렁이게 한다.
     game.netHit = { side: Math.sign(b.x), y: b.y, z: b.z, t: game.time, power: clamp(Math.hypot(b.vx, b.vy) / 25, 0.4, 1.4) };
     b.vx *= 0.45;
@@ -3219,7 +3271,8 @@
         b.vy *= 0.82;
       } else {
         b.vz = 0;
-        const roll = Math.max(0, 1 - BALL_ROLL_DECEL * dt / (speed || 1));
+        // 비 오는 날 젖은 잔디는 공이 덜 느려져 미끄러지듯 굴러간다
+        const roll = Math.max(0, 1 - BALL_ROLL_DECEL * (game.weather === "rain" ? 0.78 : 1) * dt / (speed || 1));
         b.vx *= roll;
         b.vy *= roll;
       }
@@ -3266,6 +3319,7 @@
           b.noPickup = 0.15;
           b.passTarget = null; // 막힌 공을 원래 패스 자리로 받으러 가지 않게 한다.
           b.lastTouch = p;
+          sfx("ooh");
           game.events.push({ minute: matchMinute(), text: `${p.name} ${saveText}` });
         }
         continue;
@@ -3346,6 +3400,7 @@
       if (best) {
         const fromMate = b.passFrom && b.passFrom.team === best.team && b.passFrom !== best;
         if (fromMate && b.offside?.has(best)) { b.offside = null; callOffside(best); return; }
+        if (fromMate) best.lastPass = { from: b.passFrom, t: game.time }; // 골이 나면 도움으로 센다
         b.offside = null;
         if (fromMate) {
           // 패스가 길게 이어지면 해설한다.
@@ -3372,7 +3427,30 @@
       }
     }
 
+    hitWoodwork();
     checkBounds();
+  }
+
+  // 골대·크로스바: 골라인을 지나는 순간 공이 기둥(반지름 0.06m) 가까이면 튕겨 나온다.
+  function hitWoodwork() {
+    const b = game.ball;
+    if (b.owner) return;
+    const ax = Math.abs(b.x);
+    if (ax < HALF_L - 0.25 || ax > HALF_L + 0.2 || Math.abs(b.vx) < 2 || Math.sign(b.vx) !== Math.sign(b.x)) return;
+    const R = 0.11 + 0.06;
+    const ay = Math.abs(b.y);
+    const postHit = Math.abs(ay - GOAL_HALF) < R && b.z < GOAL_H + 0.05;
+    const barHit = Math.abs(b.z - GOAL_H) < R && ay < GOAL_HALF + 0.05;
+    if (!postHit && !barHit) return;
+    if (game.time - (b.woodAt || -9) < 0.3) return;
+    b.woodAt = game.time;
+    b.x = Math.sign(b.x) * (HALF_L - 0.3);
+    b.vx *= -0.55;
+    if (postHit) b.vy = -Math.sign(b.y) * Math.abs(b.vy) * 0.4 + rand(-2, 2);
+    if (barHit) b.vz = -Math.abs(b.vz) * 0.4 - 1;
+    b.spin = 0; b.passTarget = null; b.keeperRead = false; b.pendingSave = null;
+    sfx("post"); sfx("ooh");
+    game.events.push({ minute: matchMinute(), text: barHit ? "크로스바를 맞고 나옵니다!" : "골대를 맞고 나옵니다!" });
   }
 
   function checkBounds() {
@@ -3418,7 +3496,8 @@
       const chip = mod && !fin;
       let z = chip ? 2.1 : zoneHeight(zone.vz, game.charge);
       if (fin && !mod) z = Math.min(z, 1.8) + 0.2;
-      game.shotAim = { x: dirOf(cp.team) * HALF_L, y: zone.y, z: Math.min(2.3, z), power: game.charge, hz: zone.hz, vz: zone.vz };
+      game.shotAim = { x: dirOf(cp.team) * HALF_L, y: zone.y, z: Math.min(2.3, z), power: game.charge, hz: zone.hz, vz: zone.vz,
+        curve: fin && !mod ? Math.sign(zone.y - cp.y || 1) : 0, from: { x: game.ball.x, y: game.ball.y }, setPiece: game.state === "setpiece" };
     } else game.shotAim = null;
     // 미리 입력 취소: 시간 초과, 다른 선수가 공을 잡음, 공이 더 이상 나에게 오지 않음
     const comingToMe = (b) => b.owner === game.controlled || (!b.owner && b.passTarget?.player === game.controlled);
@@ -3454,6 +3533,7 @@
         game.state = "play";
         hideBanner();
         say("주심의 휘슬과 함께 킥오프!", 2);
+        sfx("whistle", false, 1);
         if (isTouch() && window.innerHeight > window.innerWidth) setTimeout(() => game && say("📱 가로로 돌리면 경기장이 더 넓게 보입니다", 1), 2800);
       }
       return;
@@ -3505,6 +3585,8 @@
 
     updatePlayers(step);
     if (game.state === "play") { updateDuels(step); updateKeeperRush(); updateAdvantage(); }
+    // 관중 소리: 공이 골문에 가까울수록 커진다
+    { const b = game.ball; const near = Math.max(0, 1 - (HALF_L - Math.abs(b.x)) / 30) * (Math.abs(b.y) < 20 ? 1 : 0.6); window.KickruSound?.setExcitement(near); }
     updateOfficials(step);
     if (game.state === "play") updateAerial(step);
     if (game.state === "play") updateBall(step);
@@ -3567,6 +3649,7 @@
   }
 
   function startHalftime() {
+    sfx("whistle", true, 2);
     stopActions();
     game.state = "halftime";
     game.charging = false;
@@ -3582,6 +3665,7 @@
   }
 
   function startSecondHalf() {
+    sfx("whistle", false, 1);
     game.half = 2;
     game.clock = 45;
     game.added = null;
@@ -4293,6 +4377,7 @@
     c.prio = prio;
     dom.comm.textContent = text;
     dom.comm.classList.add("is-show");
+    speak(text, prio);
   }
   // 문장 종류에 맞는 말머리와 우선순위를 붙여 자막으로 띄운다.
   function narrate(text) {
@@ -4332,6 +4417,8 @@
   function openPausePanel() {
     if (!game || game.state === "finished") return;
     game.paused = true;
+    window.KickruSound?.suspend();
+    window.speechSynthesis?.cancel();
     game.charging = false;
     game.passCharge = game.passPreview = null;
     dom.panel.innerHTML = `
@@ -4354,6 +4441,18 @@
           `<button type="button" class="arc-layout${sec === game.matchSeconds ? " is-on" : ""}" role="radio" aria-checked="${sec === game.matchSeconds}" data-length="${sec}">${label}</button>`
         ).join("")}
       </div>
+      <div class="arc-layouts" role="group" aria-label="소리와 해설">
+        <span>소리</span>
+        <button type="button" class="arc-layout${window.KickruSound?.enabled !== false ? " is-on" : ""}" data-sound="toggle">${window.KickruSound?.enabled !== false ? "켜짐" : "꺼짐"}</button>
+        <span>해설 음성</span>
+        <button type="button" class="arc-layout${game.voice === "on" ? " is-on" : ""}" data-voice="toggle">${game.voice === "on" ? "켜짐" : "꺼짐"}</button>
+      </div>
+      <div class="arc-layouts" role="group" aria-label="날씨와 시간대">
+        <span>날씨</span>
+        ${[["clear", "맑음"], ["rain", "비"]].map(([v, l]) => `<button type="button" class="arc-layout${game.weather === v ? " is-on" : ""}" data-weather="${v}">${l}</button>`).join("")}
+        <span>시간</span>
+        ${[["day", "낮"], ["night", "밤"]].map(([v, l]) => `<button type="button" class="arc-layout${game.timeOfDay === v ? " is-on" : ""}" data-time="${v}">${l}</button>`).join("")}
+      </div>
       <div class="arc-layouts" role="radiogroup" aria-label="난이도">
         <span>난이도</span>
         ${DIFFS.map((d, i) =>
@@ -4371,6 +4470,18 @@
       </div>
     `;
     dom.modal.classList.add("is-show");
+    dom.panel.querySelector("[data-sound]")?.addEventListener("click", () => { window.KickruSound?.setEnabled(!window.KickruSound.enabled); openPausePanel(); });
+    dom.panel.querySelector("[data-voice]")?.addEventListener("click", () => {
+      game.voice = game.voice === "on" ? "off" : "on"; savePref(VOICE_STORE, game.voice);
+      if (game.voice === "off") window.speechSynthesis?.cancel();
+      openPausePanel();
+    });
+    dom.panel.querySelectorAll("[data-weather]").forEach((btn) => btn.addEventListener("click", () => {
+      game.weather = btn.dataset.weather; savePref(WEATHER_STORE, game.weather); stadium?.setAtmosphere?.(game.weather, game.timeOfDay); openPausePanel();
+    }));
+    dom.panel.querySelectorAll("[data-time]").forEach((btn) => btn.addEventListener("click", () => {
+      game.timeOfDay = btn.dataset.time; savePref(TIME_STORE, game.timeOfDay); stadium?.setAtmosphere?.(game.weather, game.timeOfDay); openPausePanel();
+    }));
     dom.panel.querySelectorAll("[data-diff]").forEach((btn) => {
       btn.addEventListener("click", () => {
         game.difficulty = Number(btn.dataset.diff);
@@ -4414,6 +4525,7 @@
   function closePanel() {
     if (!game) return;
     game.paused = false;
+    window.KickruSound?.resume();
     dom.modal.classList.remove("is-show");
   }
 
@@ -4427,6 +4539,24 @@
     const cfg = game.cfg;
     closeOverlay();
     if (cfg.onCancel) cfg.onCancel();
+  }
+
+  // 선수별 평점 (4.0 ~ 10.0): 골·도움·슛·패스·태클·선방, 카드, 실점(수비·골키퍼), 경기 결과
+  function playerRatings() {
+    const all = [...game.players, ...game.sentOff].filter((p) => p.team === "home" || p.team === "away");
+    const conceded = { home: game.score.opp, away: game.score.my };
+    if (game.mySide === "away") { conceded.home = game.score.my; conceded.away = game.score.opp; }
+    const won = { home: game.score.my > game.score.opp ? 1 : game.score.my === game.score.opp ? 0 : -1 };
+    won.away = -won.home;
+    return all.map((p) => {
+      const c = conceded[p.team];
+      let r = 6.0 + (p.goals || 0) * 1.1 + (p.assists || 0) * 0.7 + (p.shots || 0) * 0.08 + (p.completed || 0) * 0.03
+        - Math.max(0, (p.passes || 0) - (p.completed || 0)) * 0.04 + (p.tackles || 0) * 0.15 + (p.saves || 0) * 0.35
+        - (p.yellow ? 0.4 : 0) - (p.sentOff ? 1.5 : 0) + (won[p.team] > 0 ? 0.4 : won[p.team] === 0 ? 0.1 : -0.2);
+      if (p.role === "GK" || p.role === "DEF") r -= c * 0.25;
+      if (p.role === "GK" && c === 0) r += 0.5;
+      return { p, name: p.name, team: p.team, role: p.role, rating: Math.round(clamp(r, 4, 10) * 10) / 10 };
+    }).sort((a, c) => c.rating - a.rating);
   }
 
   function buildResult() {
@@ -4467,19 +4597,30 @@
         ? { goals: focus.goals, shots: focus.shots, passes: focus.passes, completed: focus.completed, tackles: focus.tackles }
         : null,
       rating: Math.round(focusRating * 10) / 10,
+      ratings: playerRatings().map(({ name, team, role, rating }) => ({ name, team, role, rating })),
       minutes: 90,
     };
   }
 
   function finishMatch() {
     if (game.state === "finished") return;
+    sfx("whistle", true, 3);
+    window.KickruSound?.setExcitement(0.2);
     game.state = "finished";
     game.paused = false;
     game.ball.owner = null;
     const res = buildResult();
     game.result = res;
+    showFinishPanel();
+  }
+
+  function showFinishPanel() {
+    const res = game.result;
     const totalPoss = Math.max(1, game.possession.home + game.possession.away);
     const poss = Math.round((game.possession.home / totalPoss) * 100);
+    const motm = res.ratings[0];
+    const top = (team) => res.ratings.filter((r) => r.team === team).slice(0, 3)
+      .map((r) => `<div><span>${shorten(r.name, 8)}</span><b>${r.rating.toFixed(1)}</b></div>`).join("");
 
     dom.panel.innerHTML = `
       <h2>경기 종료</h2>
@@ -4501,12 +4642,15 @@
           ? `<div class="arc-goal-list">${game.goals
               .map(
                 (g) =>
-                  `<div class="${g.team === "my" ? "is-my" : "is-opp"}"><b>${g.minute}'</b> ${g.ownGoal ? "자책골" : ""} ${g.name}</div>`
+                  `<div class="${g.team === "my" ? "is-my" : "is-opp"}"><b>${g.minute}'</b> ${g.ownGoal ? "자책골" : ""} ${g.name}${g.assist ? ` <small>(도움 ${g.assist})</small>` : ""}</div>`
               )
               .join("")}</div>`
           : ""
       }
+      ${motm ? `<div class="arc-motm">⭐ 최우수 선수 <b>${motm.name}</b> <span>평점 ${motm.rating.toFixed(1)} · ${motm.team === "home" ? shorten(game.myName, 10) : shorten(game.oppName, 10)}</span></div>
+      <div class="arc-ratings"><div><h4>${shorten(game.myName, 10)}</h4>${top("home")}</div><div><h4>${shorten(game.oppName, 10)}</h4>${top("away")}</div></div>` : ""}
       <div class="arc-panel-actions">
+        ${game.highlights.length ? '<button type="button" class="arc-btn" data-panel="highlights">⚽ 하이라이트 보기</button>' : ""}
         <button type="button" class="arc-btn is-primary" data-panel="apply">${game.cfg.onFinish ? "결과 반영" : "경기 마치기"}</button>
         <button type="button" class="arc-btn" data-panel="restart">🔁 다시 뛰기</button>
       </div>
@@ -4519,6 +4663,7 @@
           restartMatch();
           return;
         }
+        if (act === "highlights") { playHighlights(0); return; }
         applyResult();
       });
     });
@@ -4566,10 +4711,16 @@
     // 경기 시작 전 경기장을 한 바퀴 비춘다 (Enter·패스·슛 키로 건너뛰기).
     game.state = "intro";
     game.introT = 4;
+    window.KickruSound?.resume();
+    window.KickruSound?.startCrowd();
+    stadium?.setAtmosphere?.(game.weather, game.timeOfDay);
+    if (game.weather === "rain") setTimeout(() => game && say("비가 내리는 가운데 경기가 시작됩니다. 공이 빠르게 미끄러집니다.", 1), 1200);
     showBanner(game.competition, `${shorten(game.myName, 12)} vs ${shorten(game.oppName, 12)} · Enter 건너뛰기`, 4);
   }
 
   function closeOverlay() {
+    window.KickruSound?.stopCrowd();
+    window.speechSynthesis?.cancel();
     if (rafId) cancelAnimationFrame(rafId);
     rafId = null;
     clearTimeout(bannerTimer);
