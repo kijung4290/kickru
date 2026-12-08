@@ -1686,7 +1686,9 @@
         const slideO = mc.slideL ? 0 : slide, fallO = mc.knock ? 0 : fallen, jumpO = mc.jump ? 0 : jp;
         const cheerO = cheerClip && mc.dance ? 0 : fig.cheer;
         fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slideO, dive, jumpO, fallO, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
-        fig.wArm = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8, game.time < (p.flagUntil || 0) ? 1 : 0));
+        // 특수 동작 팔(기본 인형 팔)의 가중치: 켜질 때는 바로, 꺼질 때는 0.2초에 걸쳐 내려 팔이 툭 튀지 않게 한다.
+        const wArmT = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8, game.time < (p.flagUntil || 0) ? 1 : 0));
+        fig.wArm = wArmT >= (fig.wArm || 0) ? wArmT : Math.max(wArmT, (fig.wArm || 0) - elapsed * 5);
         fig.wSpine = Math.min(1, Math.max(slideO, dive, fallO, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch, Math.min(1, (p.duelT || 0) / 0.2) * 0.7));
         root.updateMatrixWorld(true);
         if (fig.sk) driveSkinned(fig, animDt);
