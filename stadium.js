@@ -673,20 +673,65 @@
     scene.add(trail);
     const history = [];
 
+    const shockGeo = own(new T.RingGeometry(0.55, 0.7, 40)); shockGeo.rotateX(-Math.PI/2);
+    const shockMat = own(decal({ color: 0xffffff, opacity: 0 }));
+    const shock = new T.Mesh(shockGeo, shockMat);
+    shock.visible = false;
+    scene.add(shock);
+    const TURF_BITS = 24;
+    const turfBits = new T.InstancedMesh(own(new T.BoxGeometry(0.03, 0.008, 0.05)), own(new T.MeshStandardMaterial({ color: 0x3f7d2f, roughness: 0.9 })), TURF_BITS);
+    turfBits.frustumCulled = false;
+    turfBits.visible = false;
+    scene.add(turfBits);
+    const turfSeed = Array.from({ length: TURF_BITS }, () => ({ a: Math.random() * Math.PI * 2, v: 1.2 + Math.random() * 2.2, up: 2 + Math.random() * 2.5, spin: Math.random() * 10 }));
+    const turfM = new T.Matrix4(), turfQ = new T.Quaternion(), turfE = new T.Euler(), turfS = new T.Vector3(1, 1, 1), turfP = new T.Vector3();
+    function updateKickFx() {
+      const fx = game.kickFx;
+      const age = fx ? game.time - fx.t : Infinity;
+      const strong = fx && (fx.kind === "power" || fx.power > 0.8);
+      const life = strong ? 0.45 : 0.3;
+      shock.visible = age < life;
+      if (shock.visible) {
+        const u = age / life;
+        const size = (strong ? 2.6 : 1.4) * (0.25 + u);
+        shock.position.set(fx.x, 0.03, -fx.y);
+        shock.scale.set(size, 1, size);
+        shockMat.opacity = (1 - u) * (strong ? 0.75 : 0.35);
+        shockMat.color.setHex(fx.kind === "power" ? 0xffd3a1 : fx.kind === "finesse" || fx.kind === "trivela" ? 0xbae6fd : 0xffffff);
+      }
+      // 잔디 조각: 강한 슛일 때만 0.7초 동안 튀었다 떨어진다
+      turfBits.visible = strong && age < 0.7;
+      if (turfBits.visible) {
+        for (let i = 0; i < TURF_BITS; i++) {
+          const s = turfSeed[i];
+          const h = Math.max(0, s.up * age - 4.9 * age * age);
+          turfP.set(fx.x + Math.cos(s.a) * s.v * age * 0.6, 0.02 + h, -fx.y + Math.sin(s.a) * s.v * age * 0.6);
+          turfQ.setFromEuler(turfE.set(s.spin * age, s.a, s.spin * age * 0.7));
+          turfM.compose(turfP, turfQ, turfS);
+          turfBits.setMatrixAt(i, turfM);
+        }
+        turfBits.instanceMatrix.needsUpdate = true;
+      }
+    }
+    const trailTint = { power: 0xffb36b, finesse: 0x7dd3fc, trivela: 0x67e8f9, shot: 0xffffff, chip: 0xfde68a };
     function updateTrail(b) {
       const speed = Math.hypot(b.vx, b.vy);
+      const kind = b.kickKind || "pass";
+      trail.material.color.setHex(trailTint[kind] || 0xffffff);
+      const width = kind === "power" ? 1.7 : kind === "finesse" || kind === "trivela" ? 1.25 : 1;
+      const keep = kind === "power" ? 0.42 : kind === "finesse" || kind === "trivela" ? 0.5 : 0.3;
       const last = history[history.length-1];
       if (!b.owner && speed > 11 && game.state !== "finished") {
         if (!last || Math.hypot(last.x-b.x, last.z+b.y, last.y-b.z) > 0.05) history.push({ x:b.x, y:Math.max(0.145,b.z), z:-b.y, t:game.time });
         if (history.length > TRAIL) history.shift();
       }
       // 프레임 수가 아니라 시간으로 지워서 화면이 느린 PC에서도 꼬리가 남지 않는다.
-      while (history.length && game.time - history[0].t > 0.3) history.shift();
+      while (history.length && game.time - history[0].t > keep) history.shift();
       trail.visible = history.length > 1;
       if (!trail.visible) return;
       for (let i=0;i<TRAIL;i++) {
         const h = history[Math.max(0, history.length-TRAIL+i)];
-        const w = 0.075*i/(TRAIL-1);
+        const w = 0.075*width*i/(TRAIL-1);
         trailPos.set([h.x,h.y+w,h.z, h.x,h.y-w,h.z], i*6);
       }
       trailGeo.attributes.position.needsUpdate = true;
@@ -832,6 +877,12 @@
     const KICKS = {
       // 인스텝 슛: 공을 맞힌 뒤 다리를 높이 차올리고, 차는 발로 착지하며 앞으로 나간다.
       shot: [[0,-.55,.12,.38,.12,.06,1.0,0],[.32,-1.8,.22,.3,-.05,.04,1.1,.15],[.62,-1.0,.55,.22,.05,.02,.7,.05],[1,-.12,.2,.1,.02,0,.1,0]],
+      // 파워 슛: 몸을 공 위로 덮고 다리를 끝까지 차올린 뒤, 차는 발로 깡충 뛰어 착지한다.
+      power: [[0,-.75,.1,.48,.24,.09,1.25,0],[.26,-1.95,.12,.3,-.12,-.02,1.35,.1],[.55,-1.25,.75,.2,.12,-.06,.95,.05],[1,-.15,.25,.1,.03,0,.1,0]],
+      // 인사이드 감아차기: 발을 바깥으로 돌려 공 옆을 감싸 맞히고, 다리를 몸 앞으로 가로질러 감아 돈다.
+      finesse: [[0,-.5,.22,.4,.1,.05,1.0,-.4],[.3,-1.5,.2,.32,-.02,.04,1.1,.35],[.6,-1.0,.5,.25,.04,.02,.85,.5],[1,-.12,.2,.1,.02,0,.1,0]],
+      // 아웃프런트(트리벨라): 다리를 몸 안쪽에서 바깥쪽으로 쓸어 차며 발끝을 안으로 꺾는다.
+      trivela: [[0,-.55,.28,.4,.12,.05,1.0,.45],[.3,-1.4,.3,.32,0,.04,1.0,-.45],[.6,-.9,.55,.25,.04,.02,.85,-.6],[1,-.12,.2,.1,.02,0,.1,0]],
       // 인사이드 패스: 발을 옆으로 돌려 짧게 밀어 주고 팔로스루가 낮다.
       pass: [[0,-.38,.3,.28,.06,.03,.45,-.35],[.4,-.85,.25,.25,.03,.02,.5,-.3],[1,-.05,.15,.1,0,0,0,0]],
       // 로빙: 몸을 뒤로 젖히고 발을 공 아래로 넣어 퍼 올린다.
@@ -1251,7 +1302,7 @@
         root.position.set(p.x, jp * (p.jumpTop || 0.4), -p.y);
         const angle = p.heading + Math.PI / 2 - fig.yaw;
         const yaw = Math.atan2(Math.sin(angle), Math.cos(angle));
-        fig.yaw += yaw * Math.min(1, elapsed * (p.kick > 0 || p.skill ? 27 : 16));
+        fig.yaw += yaw * Math.min(1, elapsed * (p.kick > 0 || p.skill ? 30 : 24));
         // 개인기 진행도. 마르세유 턴은 공을 끼고 한 바퀴 돈다.
         const sk = p.skill;
         const su = sk ? Math.min(1, sk.t / sk.dur) : 0;
@@ -1474,6 +1525,10 @@
         rollRotation.setFromAxisAngle(rollAxis, distance / 0.11);
         ball.quaternion.premultiply(rollRotation);
       }
+      if (b.spin && !b.owner) {
+        rollRotation.setFromAxisAngle(UP, b.spin * elapsed * 3.2); // 감아찬 공의 옆 회전
+        ball.quaternion.premultiply(rollRotation);
+      }
       ball.position.set(b.x, Math.max(0.145, b.z), -b.y);
 
       figures.forEach(({p}, i) => {
@@ -1515,6 +1570,7 @@
       }
       flags.forEach((flag, i) => { flag.rotation.y = Math.sin(game.time * 2.6 + i * 1.7) * 0.45 + 0.3; });
       updateTrail(b);
+      updateKickFx();
       rippleNets();
       aimCamera(elapsed, first);
       renderer.render(scene,camera);

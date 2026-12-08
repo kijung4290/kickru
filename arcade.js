@@ -28,7 +28,7 @@
       help: `
         <b>방향키</b> 이동 · <b>E</b> 질주 · <b>C</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
         <b>공격</b> S 패스 · W 스루 · A 로빙/크로스 (길게 누를수록 멀리) · D 슛 (길게 = 강하게)<br>
-        Z+D 감아차기 · Q+D 칩슛 · Q+W 로빙 스루 · 슛 모으는 중 S 페이크<br>
+        Z+D 감아차기 (휘는 쪽에 따라 인사이드/아웃프런트) · Z+Q+D 파워 슛 · Q+D 칩슛 · Q+W 로빙 스루 · 슛 모으는 중 S 페이크<br>
         <b>개인기 X</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · E+X+옆 마르세유 턴<br>
         공이 나에게 오는 중에 S·W·A·D를 미리 누르면 받자마자 원터치 패스·슛<br>
         Q+X +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 D 발리/헤딩/오버헤드킥<br>
@@ -46,7 +46,7 @@
       help: `
         <b>WASD</b> 이동 · <b>Shift</b> 질주 · <b>Space</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
         <b>공격</b> J 패스 · L 스루 · I 로빙/크로스 (길게 누를수록 멀리) · K 슛 (길게 = 강하게)<br>
-        U+K 감아차기 · O+K 칩슛 · O+L 로빙 스루 · 슛 모으는 중 J 페이크<br>
+        U+K 감아차기 (휘는 쪽에 따라 인사이드/아웃프런트) · U+O+K 파워 슛 · O+K 칩슛 · O+L 로빙 스루 · 슛 모으는 중 J 페이크<br>
         <b>개인기 H</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · Shift+H+옆 마르세유 턴<br>
         공이 나에게 오는 중에 J·L·I·K를 미리 누르면 받자마자 원터치 패스·슛<br>
         O+H +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 K 발리/헤딩/오버헤드킥<br>
@@ -1011,7 +1011,7 @@
 
   // force(0~1): 얼마나 세게 찼는지. 킥 동작의 크기와 화면 흔들림에 쓴다.
   // 킥 동작 길이(초): 강한 슛·로빙은 팔로스루가 길고, 짧은 패스·터치는 짧다.
-  const KICK_DURATION = { shot: 0.55, chip: 0.5, lob: 0.5, cross: 0.5, pass: 0.36, touch: 0.25 };
+  const KICK_DURATION = { shot: 0.55, power: 0.62, finesse: 0.55, trivela: 0.55, chip: 0.5, lob: 0.5, cross: 0.5, pass: 0.36, touch: 0.25 };
 
   function kickBall(p, dx, dy, speed, lift, spin = 0, force = 0.5, kind = "pass") {
     const b = game.ball;
@@ -1039,6 +1039,7 @@
     b.vy = dy / length * speed;
     b.vz = lift;
     b.spin = spin;
+    b.kickKind = kind; // 화면 효과(공 궤적 색 등)에 쓴다
     b.chip = false;
     b.keeperRead = false;
     b.pendingSave = null;
@@ -1405,6 +1406,7 @@
     game.charge = 0.2;
   }
 
+  // 감아차기(Z)와 보조 키(Q)를 함께 누르면 파워 슛.
   function releaseShot(curved = false, chip = false) {
     if (!game?.charging) return;
     game.charging = false;
@@ -1412,8 +1414,10 @@
     game.charge = 0;
     const p = game.controlled;
     if (!canAct() || game.paused) return;
-    if (canShoot(p)) shootBall(p, power, curved, chip);
-    else if (game.chargeQueued && !game.ball.owner && game.ball.passTarget?.player === p) game.queued = { kind: "shot", power, curved, chip, until: game.time + 4 };
+    const powerShot = curved && chip;
+    if (powerShot) curved = chip = false;
+    if (canShoot(p)) shootBall(p, power, curved, chip, null, powerShot);
+    else if (game.chargeQueued && !game.ball.owner && game.ball.passTarget?.player === p) game.queued = { kind: "shot", power, curved, chip, powerShot, until: game.time + 4 };
   }
 
   // 미리 입력한 원터치 동작을 공을 받은 순간 실행한다.
@@ -1422,7 +1426,7 @@
     game.queued = null;
     if (!q || game.time > q.until) return;
     if (q.kind === "shot") {
-      shootBall(p, q.power, q.curved, q.chip);
+      shootBall(p, q.power, q.curved, q.chip, null, q.powerShot);
       const last = game.events[game.events.length - 1];
       if (last) last.text = `${p.name}의 원터치 슛!`;
     } else {
@@ -1431,12 +1435,12 @@
     }
   }
 
-  function shootBall(p, power, curved = false, chip = false, aimOverride = null) {
+  function shootBall(p, power, curved = false, chip = false, aimOverride = null, powerShot = false) {
     const goalX = dirOf(p.team) * HALF_L;
     const aim = aimOverride ?? (p === game.controlled ? readMoveInput().y : 0);
     const goalDist = Math.hypot(goalX - p.x, p.y);
-    // 정확도: 능력치가 낮고, 멀고, 세게 찰수록 노린 곳에서 벗어난다 (골대 밖으로 나갈 수도 있다).
-    const shaky = (1.25 - p.ovr / 100) * (0.6 + goalDist / 30);
+    // 정확도: 능력치가 낮고, 멀고, 세게 찰수록 노린 곳에서 벗어난다 (골대 밖으로 나갈 수도 있다). 파워 슛은 더 흔들린다.
+    const shaky = (1.25 - p.ovr / 100) * (0.6 + goalDist / 30) * (powerShot ? 1.35 : 1);
     const aimY = clamp(aim * 2.6 + p.y * 0.1, -3.2, 3.2) + rand(-1, 1) * shaky * (0.6 + power * 0.9);
     const dx = goalX - p.x;
     const dy = aimY - p.y;
@@ -1447,26 +1451,36 @@
       kickBall(p, dx, dy, speed, clamp(GRAVITY * range / (2 * speed), 4, 10), 0, 0.45, "chip");
       game.ball.chip = true;
     } else {
-      const speed = (14 + power * 19 + p.ovr * 0.05) * (curved ? 0.86 : 1);
-      const spin = curved ? Math.sign(dx) * Math.sign(aimY - p.y || 1) * 6 : 0;
+      // 파워 슛: 더 빠르고(+15%), 낮고 곧게 날아간다.
+      const speed = (14 + power * 19 + p.ovr * 0.05) * (curved ? 0.86 : powerShot ? 1.15 : 1);
+      const spin = curved ? Math.sign(dx) * Math.sign(aimY - p.y || 1) * 6.5 : 0;
+      // 감아차기는 휘는 방향과 주발로 인사이드/아웃프런트(트리벨라)가 정해진다.
+      // 오른발 인사이드는 공이 왼쪽으로 휜다 (진행 방향 기준). 반대로 휘어야 하면 바깥발로 찬다.
+      const f = Math.sign(dx) || 1;
+      const bendLeft = spin * f > 0;
+      const rightFoot = p.foot !== 1;
+      const shotKind = curved ? (bendLeft === rightFoot ? "finesse" : "trivela") : powerShot ? "power" : "shot";
       // 골라인에서의 높이: 약하게 = 낮게 깔리는 슛, 세게 = 높게 뜨는 슛.
       let height = 0.3 + power * 1.35;
       // 게이지 85%를 넘기면 공이 떠서 크로스바(2.44m)를 넘길 수 있다. 멀고 능력치가 낮을수록 더 뜬다.
       if (power > 0.85) height += (power - 0.85) / 0.15 * rand(0.2, 1.5) * (1.3 - p.ovr / 100) * (0.7 + goalDist / 25);
       if (curved) height = Math.min(height, 1.8) + 0.2;
+      if (powerShot) height = 0.25 + (height - 0.3) * 0.8;
       const flight = Math.hypot(dx, dy) / speed;
       const startZ = !game.ball.owner && game.ball.z > 0.35 ? Math.min(game.ball.z, 1.3) : 0.11;
       const needed = (height - startZ + 0.5 * GRAVITY * flight * flight) / flight;
       // 멀리서 약하게 찬 슛은 포물선 대신 낮게 튀며 굴러간다 (정점을 노린 높이 +1m로 제한).
       const lift = clamp(Math.min(needed, Math.sqrt(2 * GRAVITY * (Math.max(height, 0.5) + 1))), 0.3, 9);
-      kickBall(p, dx, dy - spin * 0.55, speed, lift, spin, power, "shot");
-      // 아주 세게 찬 슛은 화면이 살짝 흔들린다.
-      if (power > 0.75 && p.team === "home") game.shake = { t: game.time, amp: (power - 0.75) * 0.6 };
+      kickBall(p, dx, dy - spin * 0.55, speed, lift, spin, powerShot ? Math.min(1, power + 0.15) : power, shotKind);
+      // 아주 세게 찬 슛은 화면이 살짝 흔들린다. 파워 슛은 더 크게.
+      if (powerShot) game.shake = { t: game.time, amp: 0.12 + power * 0.18 };
+      else if (power > 0.75 && p.team === "home") game.shake = { t: game.time, amp: (power - 0.75) * 0.6 };
+      game.kickFx = { t: game.time, x: p.x, y: p.y, kind: shotKind, power };
     }
     p.shots++;
     if (p.team === "home") game.stats.shotsMy++;
     else game.stats.shotsOpp++;
-    const kind = chip ? "칩슛" : curved ? "감아차기" : power > 0.7 ? "강력한 슈팅" : "슈팅";
+    const kind = chip ? "칩슛" : powerShot ? "파워 슛" : game.ball.kickKind === "trivela" ? "아웃프런트 감아차기" : curved ? "감아차기" : power > 0.7 ? "강력한 슈팅" : "슈팅";
     game.events.push({ minute: matchMinute(), text: `${p.name}의 ${kind}!` });
   }
 
@@ -2614,7 +2628,7 @@
       }
       if (direction != null) {
         turn = angleDiff(direction, p.heading);
-        const turnRate = lerp(16, 7, clamp(previousSpeed / p.speed, 0, 1)) * agile * (facingBall ? 0.55 : 1);
+        const turnRate = lerp(22, 9, clamp(previousSpeed / p.speed, 0, 1)) * agile * (facingBall ? 0.55 : 1);
         p.heading += clamp(turn, -turnRate * dt, turnRate * dt);
         if (facingBall) turn = 0; // 몸만 공 쪽으로 돌리는 것은 속도를 깎지 않는다.
       }
@@ -2643,7 +2657,7 @@
       }
     }
     const braking =Math.hypot(targetVx, targetVy) < previousSpeed || Math.abs(turn) > 0.8;
-    const acceleration = (braking ? 22 : 16) * agile;
+    const acceleration = (braking ? 32 : 21) * agile;
     const dx = targetVx - p.vx, dy = targetVy - p.vy;
     const impulse = Math.min(1, dt * acceleration / (Math.hypot(dx, dy) || 1));
     p.vx += dx * impulse;
@@ -3858,7 +3872,10 @@
     [/자책골/, 3, ["아, 자책골입니다! "]],
     [/선방|잡아냅니다|쳐 냅니다/, 2, ["골키퍼가 막아 냅니다! ", "좋은 선방! ", ""]],
     [/오버헤드킥|헤딩슛|원터치 슛/, 2, ["", "과감합니다! "]],
-    [/슈팅|칩슛|감아차기/, 2, ["때립니다! ", "슈팅! ", ""]],
+    [/파워 슛/, 2, ["대포알 같은 ", "있는 힘껏! ", "강하게 때립니다! "]],
+    [/아웃프런트/, 2, ["바깥발로! ", "트리벨라! "]],
+    [/감아차기/, 2, ["감아서! ", "휘어져 들어갑니다! ", ""]],
+    [/슈팅|칩슛/, 2, ["때립니다! ", "슈팅! ", ""]],
     [/페널티킥/, 3, ["페널티킥이 선언됩니다! "]],
     [/반칙|파울|위험한 플레이/, 2, ["휘슬이 울립니다. ", ""]],
     [/크로스/, 1, ["", "올라갑니다! "]],
