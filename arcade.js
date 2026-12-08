@@ -26,12 +26,13 @@
         KeyE: "sprint", KeyC: "protect", KeyQ: "mod", KeyZ: "finesse", KeyX: "skill",
       },
       help: `
-        <b>방향키</b> 이동 · <b>E</b> 질주 · <b>C</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
+        <b>방향키</b> 이동 · <b>E</b> 질주 · <b>Shift+E</b> 치고 달리기 · <b>C</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
         <b>공격</b> S 패스 · W 스루 · A 로빙/크로스 (길게 누를수록 멀리) · D 슛 (길게 = 강하게)<br>
         Z+D 감아차기 (휘는 쪽에 따라 인사이드/아웃프런트) · Z+Q+D 파워 슛 · Q+D 칩슛 · Q+W 로빙 스루 · 슛 모으는 중 S 페이크<br>
         <b>개인기 X</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · E+X+옆 마르세유 턴<br>
         공이 나에게 오는 중에 S·W·A·D를 미리 누르면 받자마자 원터치 패스·슛<br>
         Q+X +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 D 발리/헤딩/오버헤드킥<br>
+        Q 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향은 방향키 (골문 위 조준 표시)<br>
         <b>수비</b> S 선수 변경 · D 태클 (길게 = 압박) · A 슬라이딩 · Q 협력 수비
       `,
     },
@@ -44,12 +45,13 @@
         ShiftLeft: "sprint", ShiftRight: "sprint", Space: "protect", KeyO: "mod", KeyU: "finesse", KeyH: "skill",
       },
       help: `
-        <b>WASD</b> 이동 · <b>Shift</b> 질주 · <b>Space</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
+        <b>WASD</b> 이동 · <b>Shift</b> 질주 · <b>Shift+E</b> 치고 달리기 · <b>Space</b> 볼 보호 · <b>V</b> 시점 바꾸기<br>
         <b>공격</b> J 패스 · L 스루 · I 로빙/크로스 (길게 누를수록 멀리) · K 슛 (길게 = 강하게)<br>
         U+K 감아차기 (휘는 쪽에 따라 인사이드/아웃프런트) · U+O+K 파워 슛 · O+K 칩슛 · O+L 로빙 스루 · 슛 모으는 중 J 페이크<br>
         <b>개인기 H</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · Shift+H+옆 마르세유 턴<br>
         공이 나에게 오는 중에 J·L·I·K를 미리 누르면 받자마자 원터치 패스·슛<br>
         O+H +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 K 발리/헤딩/오버헤드킥<br>
+        O 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향은 방향키 (골문 위 조준 표시)<br>
         <b>수비</b> J 선수 변경 · K 태클 (길게 = 압박) · I 슬라이딩 · O 협력 수비
       `,
     },
@@ -790,7 +792,16 @@
       else if (!mateHasBall) doTackle(player, false);
     } else if (action === "skill" && onBall) {
       doSkill(player, readMoveInput(), isSprinting(), held("mod"));
+    } else if (action === "mod" && (onBall || mateHasBall)) {
+      callRuns(player);
     }
+  }
+
+  // 침투 요청(Q): 2.6초 동안 공격수들이 수비 라인 뒤로 대각선으로 뛰어 들어간다. 그사이 스루 패스(W)를 넣으면 된다.
+  function callRuns(player) {
+    if (game.runCall && game.time - game.runCall.at < 0.8) return;
+    game.runCall = { team: player.team, at: game.time, until: game.time + 2.6 };
+    say("침투! 공격수들이 수비 뒷공간으로 뜁니다", 2);
   }
 
   function releaseAction(action) {
@@ -802,6 +813,10 @@
   function onKeyDown(e) {
     if (!game || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.code === "KeyF" && !e.repeat && !actionOf(e.code)) { e.preventDefault(); return toggleFullscreen(); }
+    const shiftCode = e.code === "ShiftLeft" || e.code === "ShiftRight";
+    if (!e.repeat && ((e.code === "KeyE" && e.shiftKey) || (shiftCode && pressed.has("KeyE")))) {
+      if (knockOn()) { e.preventDefault(); pressed.add(e.code); return; }
+    }
     const action = actionOf(e.code);
     if (!action || game.state === "finished") return;
     if (game.paused && action !== "pause") return;
@@ -812,6 +827,16 @@
     if (action === "camera") return cycleCamera();
     if (trySkip(action)) return;
     if (action !== "skip") pressAction(action);
+  }
+
+  // 치고 달리기: 공을 앞으로 길게 차 놓고 가속해 따라간다 (방향키를 누르고 있으면 그쪽으로).
+  function knockOn() {
+    const p = game?.controlled;
+    if (!p || game.ball.owner !== p || !canAct() || game.paused) return false;
+    const input = readMoveInput();
+    const dir = Math.hypot(input.x, input.y) > 0.3 ? input : { x: Math.cos(p.heading), y: Math.sin(p.heading) };
+    doSkill(p, dir, true, false, "knockon");
+    return !!p.skill;
   }
 
   // 전체 화면: 휴대폰에서는 가로로 고정도 시도한다 (지원하지 않으면 조용히 넘어감).
@@ -1438,13 +1463,28 @@
     }
   }
 
+  // 슛을 노리는 골문 위 가로 위치: 방향키 위·아래(화면 기준)로 양쪽 골대 안쪽을 고르고,
+  // 방향을 안 누르면 골키퍼에게서 먼 쪽(반대편 골대 쪽)을 노린다.
+  function shotAimY(p, aim) {
+    if (Math.abs(aim) > 0.2) return clamp(aim * 3.05, -3.1, 3.1);
+    return clamp(-Math.sign(p.y || 1) * 1.5 + p.y * 0.04, -3.1, 3.1);
+  }
+  // 골라인에서의 높이 (조준 표시용, 흔들림 제외)
+  function shotAimZ(power, curved, chip, powerShot) {
+    if (chip) return 2.1;
+    let h = 0.3 + power * 1.35;
+    if (curved) h = Math.min(h, 1.8) + 0.2;
+    if (powerShot) h = 0.25 + (h - 0.3) * 0.8;
+    return Math.min(2.3, Math.max(0.25, h));
+  }
+
   function shootBall(p, power, curved = false, chip = false, aimOverride = null, powerShot = false) {
     const goalX = dirOf(p.team) * HALF_L;
     const aim = aimOverride ?? (p === game.controlled ? readMoveInput().y : 0);
     const goalDist = Math.hypot(goalX - p.x, p.y);
     // 정확도: 능력치가 낮고, 멀고, 세게 찰수록 노린 곳에서 벗어난다 (골대 밖으로 나갈 수도 있다). 파워 슛은 더 흔들린다.
     const shaky = (1.25 - p.ovr / 100) * (0.6 + goalDist / 30) * (powerShot ? 1.35 : 1);
-    const aimY = clamp(aim * 2.6 + p.y * 0.1, -3.2, 3.2) + rand(-1, 1) * shaky * (0.6 + power * 0.9);
+    const aimY = shotAimY(p, aim) + rand(-1, 1) * shaky * (0.6 + power * 0.9);
     const dx = goalX - p.x;
     const dy = aimY - p.y;
     if (chip) {
@@ -2409,6 +2449,12 @@
         // 뒷공간 침투: 동료가 앞을 보고 공을 잡고 있으면 가끔 수비 라인 뒤로 대각선으로 뛰어 들어간다 (스루 패스 타이밍).
         const behind = HALF_L - Math.abs(line);
         const runWin = Math.sin(game.time * 0.55 + p.slotIdx * 2.1) > 0.72;
+        // 사용자가 Q로 침투를 요청하면 언제든(공을 가진 위치와 상관없이) 모두 뛴다.
+        const called = game.runCall && game.runCall.team === p.team && game.time < game.runCall.until;
+        if (called && behind > 4 && p.stamina > 8) {
+          const cut = wing ? side * 11 : clamp(p.y, -8, 8) * 0.5;
+          return { x: clamp(line + dir * 12, -49, 49), y: cut, sprint: true };
+        }
         if (runWin && behind > 10 && carrier.role !== "DEF" && carrier.role !== "GK" && (line - carrier.x) * dir < 30 && p.stamina > 25) {
           const cut = wing ? side * 13 : clamp(p.y, -9, 9) * 0.6;
           return { x: clamp(line + dir * 9, -48, 48), y: cut };
@@ -2775,8 +2821,9 @@
         const chasing = game.chaser[p.team] === p || game.support === p;
         if (b.owner === p) speed *= 0.9;
         else if (chasing) speed *= 1.12;
+        if (target.sprint) speed *= 1.15;
         const marking = p.role === "DEF" && b.owner && b.owner.team !== p.team;
-        const urgent = b.owner === p || chasing || b.passTarget?.player === p || p.role === "GK" || marking;
+        const urgent = b.owner === p || chasing || b.passTarget?.player === p || p.role === "GK" || marking || !!target.sprint;
         let vel;
         if (urgent) {
           vel = seekVelocity(p, target.x, target.y, speed);
@@ -3124,6 +3171,12 @@
     if (game.charging) {
       game.charge = clamp((game.time - game.chargeStart) / 0.85, 0.2, 1);
     }
+    // 슛 조준 표시: 모으는 동안 골문 위에 공이 갈 곳을 보여 준다.
+    const cp = game.controlled;
+    if (game.charging && cp && (game.ball.owner === cp || game.ball.passTarget?.player === cp)) {
+      const fin = held("finesse"), mod = held("mod");
+      game.shotAim = { x: dirOf(cp.team) * HALF_L, y: shotAimY(cp, readMoveInput().y), z: shotAimZ(game.charge, fin && !mod, mod && !fin, fin && mod), power: game.charge };
+    } else game.shotAim = null;
     // 미리 입력 취소: 시간 초과, 다른 선수가 공을 잡음, 공이 더 이상 나에게 오지 않음
     const comingToMe = (b) => b.owner === game.controlled || (!b.owner && b.passTarget?.player === game.controlled);
     if (game.queued && (game.time > game.queued.until || !comingToMe(game.ball))) game.queued = null;

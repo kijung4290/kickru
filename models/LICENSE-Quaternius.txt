@@ -10,3 +10,13 @@ CC0 1.0 Universal (CC0 1.0)
 Public Domain Dedication
 https://creativecommons.org/publicdomain/zero/1.0/
 
+
+-------------------------------------------------------
+Universal Animation Library [Standard] / Universal Animation Library 2 [Standard] by @Quaternius
+(motion capture clips retargeted onto the character above: M_* animations in footballer.glb)
+https://quaternius.com/packs/universalanimationlibrary.html
+
+License:
+CC0 1.0 Universal (CC0 1.0)
+Public Domain Dedication
+https://creativecommons.org/publicdomain/zero/1.0/

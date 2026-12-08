@@ -8,7 +8,7 @@
   function loadSkinnedAsset() {
     if (!skinnedAsset) {
       skinnedAsset = new Promise((resolve, reject) =>
-        new window.THREE.GLTFLoader().load(new URL("models/footballer.glb?v=2", scriptBase).href, resolve, undefined, reject));
+        new window.THREE.GLTFLoader().load(new URL("models/footballer.glb?v=3", scriptBase).href, resolve, undefined, reject));
       skinnedAsset.catch(() => { skinnedAsset = null; });
     }
     return skinnedAsset;
@@ -713,6 +713,23 @@
         turfBits.instanceMatrix.needsUpdate = true;
       }
     }
+    const aimMark = new T.Group();
+    const aimMat = own(new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: T.DoubleSide }));
+    aimMark.add(new T.Mesh(own(new T.RingGeometry(0.26, 0.34, 32)), aimMat));
+    for (const r of [0, Math.PI / 2]) { const bar = new T.Mesh(own(new T.PlaneGeometry(0.06, 0.34)), aimMat); bar.rotation.z = r; aimMark.add(bar); }
+    aimMark.children.forEach((m) => { m.renderOrder = 20; });
+    aimMark.visible = false;
+    scene.add(aimMark);
+    function updateAimMark() {
+      const a = game.shotAim;
+      aimMark.visible = !!a;
+      if (!a) return;
+      aimMark.position.set(a.x, a.z, -a.y);
+      aimMark.rotation.set(0, Math.PI / 2, 0);
+      const pulse = 1 + Math.sin(game.time * 12) * 0.06;
+      aimMark.scale.setScalar(pulse * (2.0 - a.power * 0.5));
+      aimMat.color.setHex(a.power >= 0.85 ? 0xff4d4d : a.power >= 0.6 ? 0xffd34d : 0xffffff);
+    }
     const trailTint = { power: 0xffb36b, finesse: 0x7dd3fc, trivela: 0x67e8f9, shot: 0xffffff, chip: 0xfde68a };
     function updateTrail(b) {
       const speed = Math.hypot(b.vx, b.vy);
@@ -1173,14 +1190,34 @@
         for (const s of [1, -1]) shinLen[s] = bones.lowLeg[s].getWorldPosition(_v1).distanceTo(bones.foot[s].getWorldPosition(_v2));
         const mixer = new T.AnimationMixer(model);
         const act = (name) => { if (!clips[name]) return null; const a = mixer.clipAction(clips[name]); a.play(); a.setEffectiveWeight(0); return a; };
-        const actions = { idle: act("Idle"), walk: act("Walk"), run: act("Run"), back: act("Run_Back"), left: act("Run_Left"), right: act("Run_Right") };
+        // UAL 모션 캡처를 우리 뼈대로 옮겨 구운 클립(M_)이 있으면 그것을 쓰고, 없으면 원래 클립을 쓴다.
+        const pick = (m, fb) => act(clips[m] ? m : fb);
+        const actions = {
+          idle: pick("M_Idle", "Idle"), walk: pick("M_Walk", "Walk"), run: pick("M_Jog", "Run"), sprint: pick("M_Sprint", "Run"),
+          back: act("Run_Back"), left: act("Run_Left"), right: act("Run_Right"),
+        };
+        // 특수 동작(진행도에 맞춰 직접 시간을 정한다): 슬라이딩, 넘어짐·일어나기, 점프, 세리머니
+        const special = {};
+        for (const [k, n] of [["slideS", "M_SlideStart"], ["slideL", "M_SlideLoop"], ["slideE", "M_SlideExit"], ["knock", "M_Knockback"], ["getup", "M_GetUp"], ["jump", "M_JumpLoop"], ["dance", "M_Dance"], ["yes", "M_Yes"]]) {
+          if (clips[n]) { const a = act(n); a.timeScale = 0; special[k] = a; }
+        }
+        // 걷기·조깅·질주는 한 걸음 주기를 맞춰 섞는다: 클립마다 왼발이 가장 앞에 나온 순간을 0으로 삼는다.
+        const footPhase = (a) => {
+          const c = a.getClip();
+          const ft = c.tracks.find((t) => t.name === "FootL.position"), bt = c.tracks.find((t) => t.name === "Body.position");
+          if (!ft || !bt || ft.times.length !== bt.times.length) return 0;
+          let best = 0, bi = 0;
+          for (let i = 0; i < ft.times.length; i++) { const z = ft.values[i * 3 + 2] - bt.values[i * 3 + 2]; if (i === 0 || z > best) { best = z; bi = i; } }
+          return ft.times[bi] / c.duration;
+        };
+        for (const k of ["walk", "run", "sprint"]) { actions[k].timeScale = 0; actions[k].userData = { offset: footPhase(actions[k]) }; }
         if (Object.values(actions).some((a) => !a) || !bones.body || bones.spine.some((b) => !b)) throw new Error("모형에 필요한 동작·뼈가 없습니다");
         commits.push(() => {
           scene.add(model);
           // 덧입히는 뼈의 클립 자세를 저장해 둔다 (driveSkinned 참고)
           const posed = [bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k]])]
             .filter(Boolean).map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone() }));
-          fig.sk = { model, mixer, actions, bones, shinLen, posed };
+          fig.sk = { model, mixer, actions, special, bones, shinLen, posed, phase: 0 };
           p.__skinned = true;
           if (fig.number) fig.number.visible = false;
         });
@@ -1216,21 +1253,55 @@
       const along = (p.vx * Math.cos(h) + p.vy * Math.sin(h)) || 0;
       const side = (-p.vx * Math.sin(h) + p.vy * Math.cos(h)) || 0;
       const move = Math.min(1, speed / 0.6);
-      const walkW = move * Math.max(0, 1 - Math.max(0, speed - 1.8) / 1.6);
+      const clamp01 = (v) => Math.min(1, Math.max(0, v));
+      const walkW = move * clamp01(1 - (speed - 1.8) / 0.9);   // 1.8m/s까지 걷기, 2.7m/s부터 조깅
       const runW = move - walkW;
+      const sprintMix = clamp01((speed - 5.6) / 1.1);           // 5.6~6.7m/s에서 조깅 → 전력 질주
       const total = Math.abs(along) + Math.abs(side) + 1e-6;
       const fwdShare = Math.max(0, along) / total, backShare = Math.max(0, -along) / total, sideShare = Math.abs(side) / total;
-      const A = s.actions;
-      A.idle.setEffectiveWeight(1 - move);
-      A.walk.setEffectiveWeight(walkW * (fwdShare + sideShare * 0.5 + backShare * 0.3));
-      A.run.setEffectiveWeight(runW * fwdShare);
-      A.back.setEffectiveWeight(runW * backShare + walkW * backShare * 0.7);
-      A.left.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side > 0 ? 1 : 0));
-      A.right.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side < 0 ? 1 : 0));
-      // 클립 재생 속도를 실제 속도에 맞춰 발이 미끄러지지 않게 한다.
-      A.walk.timeScale = Math.min(1.7, Math.max(0.5, speed / 1.5));
+      const A = s.actions, SP = s.special;
+      // 특수 동작 비중 (기본 인형 쪽에서 계산해 넘겨준 값)
+      const cs = fig.clipSlide, cf = fig.clipFall;
+      const wSlide = SP.slideL ? (cs?.w || 0) : 0, wFall = SP.knock ? (cf?.w || 0) : 0;
+      const wJump = SP.jump ? (fig.clipJump || 0) * 0.85 : 0, wCheer = SP.dance ? (fig.clipCheer?.w || 0) : 0;
+      const keep = 1 - Math.min(1, wSlide + wFall + wJump + wCheer);
+      A.idle.setEffectiveWeight((1 - move) * keep);
+      A.walk.setEffectiveWeight(walkW * (fwdShare + sideShare * 0.5 + backShare * 0.3) * keep);
+      A.run.setEffectiveWeight(runW * fwdShare * (1 - sprintMix) * keep);
+      A.sprint.setEffectiveWeight(runW * fwdShare * sprintMix * keep);
+      A.back.setEffectiveWeight((runW * backShare + walkW * backShare * 0.7) * keep);
+      A.left.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side > 0 ? 1 : 0) * keep);
+      A.right.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side < 0 ? 1 : 0) * keep);
+      // 앞으로 걷기·조깅·질주는 실제 속도로 한 걸음 주기를 돌린다 (한 주기에 나아가는 거리: 1.6 / 3.4 / 5.0m) → 발이 미끄러지지 않는다.
+      const wSum = walkW + runW + 1e-6;
+      const cycleLen = (walkW * 1.6 + runW * (3.4 + 1.6 * sprintMix)) / wSum;
+      s.phase = (s.phase + dt * Math.max(speed, 0.4) / cycleLen) % 1;
+      for (const k of ["walk", "run", "sprint"]) {
+        const a = A[k], d = a.getClip().duration;
+        a.time = (((s.phase + a.userData.offset) % 1) + 1) % 1 * d;
+      }
       const runScale = Math.min(1.6, Math.max(0.65, speed / 6.2));
-      A.run.timeScale = A.back.timeScale = A.left.timeScale = A.right.timeScale = runScale;
+      A.back.timeScale = A.left.timeScale = A.right.timeScale = runScale;
+      // 특수 동작: 진행도에 맞춰 시간을 정한다
+      const setSpecial = (a, w, t) => { if (!a) return; a.setEffectiveWeight(w); if (w > 0) a.time = Math.min(a.getClip().duration - 1e-3, Math.max(0, t)); };
+      if (SP.slideL) {
+        const u = cs?.u || 0;
+        const d1 = SP.slideS.getClip().duration, d2 = SP.slideL.getClip().duration, d3 = SP.slideE.getClip().duration;
+        setSpecial(SP.slideS, u < 0.35 ? wSlide : 0, 0.15 * d1 + (u / 0.35) * 0.85 * d1);
+        setSpecial(SP.slideL, u >= 0.35 && u < 0.78 ? wSlide : 0, ((u - 0.35) / 0.43) * 0.45 * d2);
+        setSpecial(SP.slideE, u >= 0.78 ? wSlide : 0, ((u - 0.78) / 0.22) * d3);
+      }
+      if (SP.knock) {
+        const u = cf?.u || 0;
+        setSpecial(SP.knock, u < 0.5 ? wFall : 0, (u / 0.5) * SP.knock.getClip().duration);
+        setSpecial(SP.getup, u >= 0.5 ? wFall : 0, ((u - 0.5) / 0.5) * SP.getup.getClip().duration);
+      }
+      setSpecial(SP.jump, wJump, 0.3 * (SP.jump?.getClip().duration || 0));
+      if (SP.dance) {
+        const kind = fig.clipCheer?.kind;
+        setSpecial(SP.dance, kind === "dance" ? wCheer : 0, (game.time * 0.9) % SP.dance.getClip().duration);
+        setSpecial(SP.yes, kind === "yes" ? wCheer : 0, (game.time * 0.8) % SP.yes.getClip().duration);
+      }
       // 믹서는 값이 바뀐 뼈만 다시 쓰므로(일시정지 중이면 아무것도 안 씀), 지난 프레임에 덧입힌 자세를
       // 클립 자세로 먼저 되돌려야 덧입히기가 쌓이지 않는다.
       for (const r of s.posed) { r.b.position.copy(r.p); r.b.quaternion.copy(r.q); }
@@ -1534,9 +1605,18 @@
           elbow.rotation.x = elbowX;
         }
         // 실사 모형에 섞을 비율: 클립에 없는 동작일수록 기본 인형의 관절 자세를 따른다.
-        fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slide, dive, jp, fallen, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
-        fig.wArm = Math.min(1, Math.max(dive, jp, fallen, fig.cheer, holding, fig.overhead, bc, fig.shield, slide, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8));
-        fig.wSpine = Math.min(1, Math.max(slide, dive, fallen, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch));
+        // 모션 캡처 클립이 있는 특수 동작(슬라이딩·넘어짐·점프·동료 세리머니)은 클립이 맡고 덧입히기에서 뺀다.
+        const mc = fig.sk?.special || {};
+        const cheerClip = cheerKind === "jump" ? "dance" : cheerKind === "fists" ? "yes" : null;
+        fig.clipSlide = { w: slide, u: p.slide > 0 ? 1 - p.slide / 0.62 : 0 };
+        fig.clipFall = { w: fallen, u: fu };
+        fig.clipJump = jp;
+        fig.clipCheer = { w: cheerClip ? fig.cheer : 0, kind: cheerClip };
+        const slideO = mc.slideL ? 0 : slide, fallO = mc.knock ? 0 : fallen, jumpO = mc.jump ? 0 : jp;
+        const cheerO = cheerClip && mc.dance ? 0 : fig.cheer;
+        fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slideO, dive, jumpO, fallO, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
+        fig.wArm = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8));
+        fig.wSpine = Math.min(1, Math.max(slideO, dive, fallO, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch));
         root.updateMatrixWorld(true);
         if (fig.sk) driveSkinned(fig, animDt);
       }
@@ -1598,6 +1678,7 @@
       flags.forEach((flag, i) => { flag.rotation.y = Math.sin(game.time * 2.6 + i * 1.7) * 0.45 + 0.3; });
       updateTrail(b);
       updateKickFx();
+      updateAimMark();
       rippleNets();
       aimCamera(elapsed, first);
       renderer.render(scene,camera);
