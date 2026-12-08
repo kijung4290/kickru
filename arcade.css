@@ -909,3 +909,23 @@ body.is-manager-mode .arc-career-fab {
 .arc-ratings div div { display: flex; justify-content: space-between; font-size: 13px; padding: 2px 0; }
 .arc-ratings b { color: #f8fafc; }
 .arc-goal-list small { color: #94a3b8; }
+
+/* ── 터치 버튼: 11개 (3열) ───────────────────────────────── */
+.arc-touch-actions { grid-template-columns: repeat(3, 58px); gap: 7px; }
+.arc-tbtn { height: 48px; }
+.arc-tbtn.is-lob { background: rgba(14, 116, 144, 0.82); }
+.arc-tbtn.is-through { background: rgba(5, 150, 105, 0.82); }
+.arc-tbtn.is-mod {
+  height: 38px;
+  border-radius: 12px;
+  font-size: 11px;
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(148, 180, 214, 0.45);
+}
+.arc-tbtn.is-mod.is-held { background: rgba(250, 204, 21, 0.85); color: #111827; }
+.arc-tbtn.is-knock { border-radius: 24px; font-size: 11px; background: rgba(234, 88, 12, 0.82); }
+@media (max-width: 520px), (max-height: 430px) {
+  .arc-touch-actions { grid-template-columns: repeat(3, 52px); gap: 6px; }
+  .arc-tbtn { height: 42px; font-size: 10.5px; }
+  .arc-tbtn.is-mod { height: 32px; }
+}
