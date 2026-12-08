@@ -1253,7 +1253,8 @@
       // (서 있을 때 가중치가 0이어도 0으로 나누지 않도록 걷기 값을 기본으로 둔다)
       const wSum = walkW + runW;
       const cycleLen = wSum > 1e-3 ? (walkW * 1.45 + runW * (4.0 + 1.2 * sprintMix)) / wSum : 1.45;
-      s.phase = (s.phase + dt * Math.max(speed, 0.4) / cycleLen) % 1;
+      // 걸음 박자는 경기 쪽(p.gaitPhase)과 같게 써서 드리블 터치가 발이 뻗는 순간에 맞는다.
+      s.phase = Number.isFinite(p.gaitPhase) ? p.gaitPhase : (s.phase + dt * Math.max(speed, 0.4) / cycleLen) % 1;
       if (!Number.isFinite(s.phase)) s.phase = 0;
       for (const k of ["walk", "run", "sprint"]) {
         const a = A[k], d = a.getClip().duration;

@@ -141,7 +141,7 @@
   const SET_NAMES = { goalkick: "골킥", freekick: "프리킥", penalty: "페널티킥", corner: "코너킥" };
 
   // 리플레이에 쓰는 선수 상태 값 (화면 동작에 쓰이는 것들)
-  const REPLAY_FIELDS = ["x", "y", "vx", "vy", "heading", "moving", "stride", "kickAnim", "kickDur", "kickPower", "slide", "tackle", "dive", "diveDir",
+  const REPLAY_FIELDS = ["x", "y", "vx", "vy", "heading", "moving", "stride", "gaitPhase", "kickAnim", "kickDur", "kickPower", "slide", "tackle", "dive", "diveDir",
     "jump", "jumpTop", "header", "chest", "bicycle", "fall", "fallDur", "backward", "lean", "acceleration", "jockey", "windup", "windupDur", "kickHigh"];
 
   // ── 실황 해설: 경기 기록(events)을 해설 문장으로 바꿔 화면 아래에 띄운다 ──

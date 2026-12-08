@@ -2808,6 +2808,12 @@
   const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
   // look: 천천히 움직이거나 서 있을 때 바라볼 방향(보통 공). 없으면 가는 방향을 본다.
+  // 한 걸음 주기(왼발·오른발 한 번씩)에 나아가는 거리(m): 걷기 1.45 → 조깅 4.0 → 전력 질주 5.2 (모션 캡처 발 움직임으로 잰 값)
+  function gaitCycleLen(v) {
+    const walk = clamp(1 - (v - 1.8) / 0.9, 0, 1), sprint = clamp((v - 5.6) / 1.1, 0, 1);
+    return walk * 1.45 + (1 - walk) * (4.0 + 1.2 * sprint);
+  }
+
   function advancePlayer(p, targetVx, targetVy, dt, look = null) {
     const previousSpeed = p.moving;
     const wanted = Math.hypot(targetVx, targetVy);
@@ -2874,6 +2880,8 @@
     const along = p.moving > 0.3 ? (p.vx * Math.cos(p.heading) + p.vy * Math.sin(p.heading)) / p.moving : 1;
     p.backward = lerp(p.backward || 0, along < -0.3 ? 1 : 0, 1 - Math.exp(-8 * dt));
     p.stride += (along < -0.3 ? -1 : 1) * p.moving * dt * TAU / lerp(1.55, 3.35, clamp(p.moving / 8, 0, 1));
+    // 걸음 박자(0~1): 왼발은 0, 오른발은 0.5일 때 가장 앞으로 뻗는다 (화면의 모션 캡처 다리도 이 값으로 움직인다).
+    p.gaitPhase = ((p.gaitPhase || 0) + dt * Math.max(p.moving, 0.4) / gaitCycleLen(p.moving)) % 1;
     p.anim += dt * (3 + p.moving * 1.2);
     p.dive = Math.max(0, p.dive - dt);
     p.slide = Math.max(0, p.slide - dt);
@@ -3100,54 +3108,84 @@
           d.pending = null;
           if (q.type === "sole") { d.vx = o.vx * 0.85; d.vy = o.vy * 0.85; }
           else {
-            const extra = Math.sqrt(2 * DRIBBLE_DECEL * q.lead);
             const fx = Math.cos(o.heading), fy = Math.sin(o.heading);
-            d.vx = o.vx * 0.96 + fx * extra; d.vy = o.vy * 0.96 + fy * extra;
+            // 공이 옆으로 벗어나 있으면 몸 앞 가운데 쪽으로 살짝 모아 민다
+            const sd = -(b.x - o.x) * fy + (b.y - o.y) * fx;
+            const steer = clamp(-sd * 1.6, -0.9, 0.9);
+            // N 걸음(T초) 뒤 공이 발 앞 자리(footSpot)에 오도록: 지금 몸 앞 a0 → footSpot까지 Δ = 세기·T − ½·감속·T²
+            const a0 = (b.x - o.x) * fx + (b.y - o.y) * fy, T = q.steps * q.stepTime;
+            // 가속 중이면 그만큼 선수가 더 다가오므로 더 멀리 민다
+            const acc = clamp(o.acceleration || 0, 0, 8);
+            const extra = clamp((q.footSpot - a0 + 0.5 * (DRIBBLE_DECEL + acc) * T * T) / T, 0.3, 6);
+            d.vx = o.vx * 0.96 + fx * extra - fy * steer;
+            d.vy = o.vy * 0.96 + fy * extra + fx * steer;
           }
         }
         const rx = b.x - o.x, ry = b.y - o.y;
         const along = rx * forwardX + ry * forwardY, side = -rx * forwardY + ry * forwardX;
         const ballDir = Math.atan2(d.vy, d.vx);
         const offCourse = sp > 1 && Math.abs(angleDiff(ballDir, o.heading)) > 0.55; // 몸을 틀었다 (방향 전환 터치)
+        // ── 발 박자에 맞춘 터치 ──
+        // 걸음 박자(p.gaitPhase)에서 왼발은 0, 오른발은 0.5일 때 가장 앞으로 뻗는다.
+        // 다음에 뻗는 발이 0.16초 안에 오고, 그때 공이 그 발 앞에 있을 때만 그 순간에 맞춰 친다 → 발 움직임과 공이 함께 간다.
+        const rate = Math.max(o.moving, 0.4) / gaitCycleLen(o.moving);     // 초당 걸음 주기
+        const stepTime = 0.5 / rate;                                          // 한 걸음 시간
+        const nextIn = (target) => ((((target - (o.gaitPhase || 0)) % 1) + 1) % 1) / rate;
+        const relV = (d.vx * forwardX + d.vy * forwardY) - o.moving;         // 공이 선수보다 앞서 나가는 속도
+        const strongFoot = o.foot || -1;
         // 멈추는 중인데 공이 계속 굴러가면 발을 뻗어 발바닥으로 세운다.
-        const brakeStop = o.moving < 3 && (d.vx * forwardX + d.vy * forwardY) - o.moving > 0.8 && along < 1.6 && along > 0;
-        // 발이 공에 닿기까지(약 0.1초) 선수가 다가가는 거리만큼 미리 터치를 시작한다 (공이 몸 밑으로 들어가지 않게).
-        const closing = Math.max(0, o.moving - (d.vx * forwardX + d.vy * forwardY));
-        const reachAhead = footSpot + 0.08 + closing * 0.24 * 0.45;
-        // 방향 전환·옆으로 벗어난 공은 다리가 닿는 거리(약 1m) 안에 들어올 때까지 기다렸다가 친다.
-        const reachable = Math.hypot(rx, ry) < 0.8;
-        if (!d.pending && game.time >= d.next && (along < reachAhead || ((Math.abs(side) > 0.5 || offCourse) && reachable) || brakeStop)) {
+        const brakeStop = o.moving < 3 && relV > 0.8 && along < 1.6 && along > 0;
+        const turningNow = offCourse || Math.abs(side) > 0.5;
+        const reachable = Math.hypot(rx, ry) < 0.8; // 방향 전환·옆으로 벗어난 공은 다리가 닿을 때만
+        let plan = null;
+        if (!d.pending && game.time >= d.next) {
+          for (const [foot, t] of [[1, nextIn(0)], [-1, nextIn(0.5)]]) {
+            if (t > 0.16) continue;
+            const predAlong = along + relV * t - 0.5 * DRIBBLE_DECEL * t * t; // 공은 잔디에 느려진다
+            const behind = predAlong <= footSpot - 0.28;
+            const inFront = !behind && predAlong < footSpot + 0.32;
+            if (turningNow || brakeStop) {
+              const ballSide = Math.abs(side) < 0.06 || (side > 0) === (foot === 1);
+              if (reachable && (ballSide || behind) && (!plan || t < plan.t)) plan = { foot, t };
+              continue;
+            }
+            // 달릴 때는 주발로, 천천히 몰 때는 양발로 번갈아. 공이 몸 밑으로 들어오려 하면 어느 발이든.
+            const footOK = foot === strongFoot || o.moving < 3.6 || behind;
+            if ((inFront || behind) && footOK && (!plan || t < plan.t)) plan = { foot, t };
+          }
+          if (!plan && along < 0.18) plan = { foot: side >= 0 ? 1 : -1, t: 0.05 }; // 공이 몸 밑: 박자와 상관없이 바로
+        }
+        if (plan) {
           // 터치 종류를 고른다:
           //  멈추는 중(공이 선수보다 빠름) → 발바닥으로 세우기 / 몸을 틀었다 → 인사이드·아웃사이드 컷
           //  천천히 → 양발로 번갈아 툭툭 / 달리며 → 발등으로 밀기 / 질주 → 길게 치고 달리기
           const charging = o === game.controlled && (game.charging || game.passCharge);
-          const strong = o.foot || -1;
-          const turning = offCourse || Math.abs(side) > 0.5;
+          const turning = turningNow;
           const braking = brakeStop && !offCourse;
-          let type, foot = strong;
+          let type, foot = plan.foot;
           if (braking) type = "sole";
           else if (turning) {
             const turnLeft = angleDiff(o.heading, ballDir) > 0; // 공이 가던 쪽보다 왼쪽으로 몸을 틀었다
-            // 방향 전환은 공이 있는 쪽 발로 친다 (몸을 가로질러 뻗지 않는다). 그 발로 어느 쪽으로 보내느냐에 따라 인사이드/아웃사이드.
-            if (Math.abs(side) > 0.06) foot = side > 0 ? 1 : -1;
+            // 방향 전환은 공이 있는 쪽 발(plan.foot)로 친다. 그 발로 어느 쪽으로 보내느냐에 따라 인사이드/아웃사이드.
             type = turnLeft === (foot === -1) ? "inside" : "outside"; // 오른발 인사이드는 공을 왼쪽으로 보낸다
-          } else if (o.moving < 3.6) { type = "close"; d.alt = !d.alt; if (d.alt) foot = -strong; }
+          } else if (o.moving < 3.6) type = "close";
           else type = o.moving > 6.8 ? "knock" : "push";
-          const lead = charging ? 0.12
-            : type === "close" ? 0.1 + run * 0.25 : type === "push" ? 0.2 + run * 0.42 : type === "knock" ? 0.45 + run * 0.42
-            : type === "sole" ? 0 : 0.22 + run * 0.35;
+          // 미는 세기: N 걸음 뒤에 공이 다시 발 앞으로 오도록 (선수 기준 공 위치 x(t) = 세기·t − ½·감속·t² 가 0이 되는 때 = N 걸음)
+          // 천천히 1걸음마다 · 달리며 2걸음 · 질주 4걸음 · 슛·패스 모으는 중엔 1걸음
+          const accel = (o.acceleration || 0) > 2;
+          const steps = charging || type === "close" || accel ? 1 : type === "knock" ? 4 : 2;
+          const extra = 0; // 실제 세기는 미는 순간 공 위치로 정한다 (pending.steps)
           // 공을 발 쪽으로 당기지 않는다 (순간이동 없음). 옆으로 많이 벗어났을 때만 살짝 모아 준다.
           if (Math.abs(side) > 0.35) {
             const pull = (Math.abs(side) - 0.35) * Math.sign(side) * 0.5;
             b.x += forwardY * pull; b.y -= forwardX * pull;
           }
-          o.tapType = type; o.tapFoot = foot; o.tapDur = TAP_TIMES[type]; o.tapT = o.tapDur; // 화면: 종류별 터치 동작 (발이 공으로 뻗음)
-          // 화면의 발이 공에 닿는 순간(동작의 45%)에 민다. 그동안 공은 굴러가던 대로, 선수는 다가간다.
-          // 방향 전환 컷은 몸과 공이 빨리 벌어지므로 더 일찍(30%) 맞힌다.
-          const hitAt = type === "inside" || type === "outside" ? 0.3 : 0.45;
-          o.tapHit = hitAt;
-          d.pending = { at: game.time + o.tapDur * hitAt, type, lead };
-          d.next = game.time + Math.max(o.tapDur * hitAt + 0.08, type === "close" ? 0.16 : 0.2);
+          // 화면: 그 발이 가장 앞으로 뻗는 순간(plan.t 뒤)이 터치 동작의 최고점이 되게 한다.
+          const t = Math.max(0.04, plan.t);
+          o.tapType = type; o.tapFoot = foot;
+          o.tapDur = Math.max(TAP_TIMES[type], t + 0.1); o.tapHit = t / o.tapDur; o.tapT = o.tapDur;
+          d.pending = { at: game.time + t, type, steps, stepTime, footSpot };
+          d.next = game.time + t + 0.08;
         }
         // 선수가 갑자기 서서 공이 멀어졌는데 공도 거의 멈췄으면 발로 끌어온다.
         if (o.moving < 1.6 && Math.hypot(d.vx, d.vy) < 0.4) { d.vx = d.vy = 0; }
