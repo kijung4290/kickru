@@ -1,5 +1,5 @@
 // mode: player
-// 공 받기: 공을 끌어당기지 않고 오던 대로 굴러와 발에 닿을 때 첫 터치를 하는지 (서서 받기 · 공 쪽으로 달려 나가며 받기)
+// 공 받기: 공을 끌어당기지 않고 오던 대로 굴러와 발에 닿을 때 첫 터치를 하는지 (서서 받기 · 공 쪽으로 달려 나가며 받기 · 옆 방향키를 누른 채 받아 그쪽으로 첫 터치)
 (async () => {
   const g = window.__KICKRU_ARCADE__._testGame();
   const fn = window.__KICKRU_ARCADE__._testFn();
@@ -10,7 +10,7 @@
   await w(1500);
   const p = g.controlled;
   const out = [];
-  for (const k of [null, "ArrowLeft"]) {
+  for (const k of [null, "ArrowLeft", "ArrowUp"]) {
     for (const o of g.players) if (o !== p && o.role !== "GK") { o.x = o.team === p.team ? -45 : 48; o.y = (o.slotIdx - 5) * 5; o.speed = 0.1; }
     const m = g.players.find((o) => o.team === p.team && o !== p && o.role !== "GK");
     Object.assign(p, { x: 0, y: 0, vx: 0, vy: 0, heading: Math.PI });

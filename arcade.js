@@ -2859,8 +2859,9 @@
           const sp = Math.max(want, Math.hypot(ball.vx, ball.vy) + 1);
           targetVx = (tx - p.x) / tl * sp;
           targetVy = (ty - p.y) / tl * sp;
-        } else if (Math.hypot(rx, ry) <= DRIB_REACH && ahead < 0.15) {
-          // 공보다 앞서 달려 나가지 않는다: 공이 발끝 밑(15cm 안)·뒤로 오면 공보다 빨리 가지 않게 늦춰서 공이 다시 발 앞으로 나오게 한다.
+        } else if (Math.hypot(rx, ry) <= DRIB_REACH && ahead < 0.15 && Math.abs(side) < 0.35) {
+          // 공보다 앞서 달려 나가지 않는다: 가는 길 위의 공이 발끝 밑(15cm 안)으로 오면 공보다 빨리 가지 않게 늦춰서 공이 다시 발 앞으로 나오게 한다.
+          // (방향을 틀어 공이 옆에 있을 때는 늦추지 않는다 — 그때는 컷 터치가 공을 앞으로 보낸다)
           const vb = ball.vx * wx + ball.vy * wy;
           const cap = clamp(vb + (ahead - 0.05) * 8, 0, want);
           targetVx = wx * cap;
@@ -3019,11 +3020,20 @@
           const tx = carrier.x + gx / gl * 2.1 + carrier.vx * 0.25, ty = carrier.y + gy / gl * 2.1 + carrier.vy * 0.25;
           const far = Math.hypot(tx - p.x, ty - p.y);
           ({ vx, vy } = seekVelocity(p, tx, ty, p.speed * (far > 1.5 ? 1.15 : 0.92), 0.2)); // 멀면 빠르게 따라붙고, 붙으면 거리를 유지
+        } else if (moving && b.z < 1.2 && ((incoming && dist(p.x, p.y, b.x, b.y) < 5) || (b.owner === p && p.drib?.recv))) {
+          // 공이 거의 다 왔을 때(5m 안) 누른 방향키는 "첫 터치 방향"이다: 선수는 공이 지나는 길로 마중 나가고, 받으면 그쪽으로 친다.
+          // (방향키대로 달려가 버리면 공이 옆으로 지나가 버린다)
+          p.touchDir = Math.atan2(input.y, input.x);
+          const bs = Math.hypot(b.vx, b.vy) || 1, ux = b.vx / bs, uy = b.vy / bs;
+          const ahead = Math.max(0, (p.x - b.x) * ux + (p.y - b.y) * uy - 0.5);
+          ({ vx, vy } = seekVelocity(p, b.x + ux * ahead, b.y + uy * ahead, p.speed * 0.8, 0.25));
+          vx += input.x * 1.2; vy += input.y * 1.2; // 첫 터치 방향으로 살짝 몸을 열며 받는다
         } else if (!moving && incoming) {
           // 방향키를 안 누르고 있으면 나에게 오는 패스를 받으러 알아서 달려간다.
           const spot = receiveSpot(b);
           ({ vx, vy } = seekVelocity(p, spot.x, spot.y, p.speed * (sprint ? 1.28 : 1)));
         } else {
+          if (!p.drib?.recv) p.touchDir = null;
           const burst = (game.time < (p.burstUntil || 0) ? 1.12 : 1) * (p.holding ? 0.6 : 1);
           p.ownMul = lerp(p.ownMul ?? 1, b.owner === p ? 0.91 : 1, 1 - Math.exp(-3 * dt));
           const speed = p.speed * (sprint ? 1.28 : guarding ? 0.52 : 1) * p.ownMul * burst;
@@ -3177,10 +3187,12 @@
         if ((nearest && b.z < 0.4) || r.t > 1.0) {
           // 첫 터치: 오던 공의 힘을 대부분 죽이고, 달리고 있으면 가는 쪽으로 살짝 밀어 둔다. 서 있으면 발밑에 세운다.
           d.recv = null;
-          const dir = o.wantDir ?? o.heading;
-          if (o.moving > 1.6 || o.wantSpeed > 1.6) {
+          const dir = o.touchDir ?? o.wantDir ?? o.heading; // 받기 전에 누른 방향키가 있으면 그쪽으로 첫 터치
+          const toward = o.touchDir != null;
+          o.touchDir = null;
+          if (o.moving > 1.6 || o.wantSpeed > 1.6 || toward) {
             d.active = true;
-            const push = Math.max(o.moving, o.wantSpeed * 0.7) + 1.0;
+            const push = Math.max(o.moving, o.wantSpeed * 0.7, toward ? 2.2 : 0) + 1.0;
             d.vx = Math.cos(dir) * push + (r.vx - o.vx) * 0.08;
             d.vy = Math.sin(dir) * push + (r.vy - o.vy) * 0.08;
             d.next = game.time + 0.2;
@@ -3230,24 +3242,34 @@
           }
           else if (q.cut) {
             // 방향 전환 컷: 몸은 아직 덜 돌았어도 공은 가려는 쪽으로 보낸다. 선수는 공을 따라 몸을 튼다.
-            const cs = clamp(o.moving * 0.45 + (o.wantSpeed || o.moving) * 0.55 + 0.9, 1.6, 9);
-            d.vx = Math.cos(wantDir) * cs;
-            d.vy = Math.sin(wantDir) * cs;
+            // 두 걸음 뒤 선수가 있을 자리의 발 앞으로 공을 보낸다 → 옆으로 벌어진 공도 그 터치로 몸 앞 길 위에 들어온다.
+            const wx = Math.cos(wantDir), wy = Math.sin(wantDir);
+            const vNow = Math.max(0, o.vx * wx + o.vy * wy), vGoal = Math.max(o.wantSpeed || o.moving, 2);
+            const T = clamp(2 * q.stepTime, 0.4, 0.9);
+            const vAvg = vNow + (vGoal - vNow) * 0.7; // 가속이 빨라 두 걸음 안에 거의 목표 속도
+            const ahead = vAvg * T + q.footSpot + 0.1;
+            const tx = o.x + wx * ahead + (o.vx - wx * vNow) * 0.08, ty = o.y + wy * ahead + (o.vy - wy * vNow) * 0.08;
+            const dx = tx - b.x, dy = ty - b.y, L = Math.hypot(dx, dy) || 0.01;
+            const cs = clamp(L / T + 0.5 * rollDecel(L / T) * T, 1.2, 10);
+            d.vx = dx / L * cs;
+            d.vy = dy / L * cs;
           } else {
             // 가려는 쪽이 몸 방향과 조금 다르면(0.55rad 안) 그쪽으로 민다.
             const dir = Math.abs(angleDiff(wantDir, o.heading)) < 0.55 ? wantDir : o.heading;
             const fx = Math.cos(dir), fy = Math.sin(dir);
-            // 공이 옆으로 벗어나 있으면 몸 앞 가운데 쪽으로 살짝 모아 민다
-            const sd = -(b.x - o.x) * fy + (b.y - o.y) * fx;
-            const steer = clamp(-sd * 1.6, -0.9, 0.9);
             // N 걸음(T초) 뒤 공이 발 앞 자리(footSpot)에 오도록: 지금 몸 앞 a0 → footSpot까지 Δ = 세기·T − ½·감속·T²
             const a0 = (b.x - o.x) * fx + (b.y - o.y) * fy, T = q.steps * q.stepTime;
+            // 옆으로 벗어난 공은 다음 터치 때(T초 뒤) 주발 앞(옆 0.09m)에 오도록 옆으로도 민다
+            const sd = -(b.x - o.x) * fy + (b.y - o.y) * fx, lat = (o.foot || -1) * 0.09;
+            const steer = clamp((lat - sd) / Math.max(T, 0.25), -2, 2);
             // 가속 중이면 그만큼 선수가 더 다가오므로 더 멀리 민다
             // 속도를 올리려는 중이면 곧 다가올 만큼 더 멀리 민다: 목표 속도까지 남은 차이 Δv를 금방 채우면 T초 동안 Δv·T 만큼 더 다가온다 (= ½·가속·T²)
             const acc = clamp(2 * Math.max(0, (o.wantSpeed || o.moving) - o.moving) / Math.max(T, 0.2), 0, 10);
             const extra = clamp((q.footSpot - a0 + 0.5 * (rollDecel(o.moving + 0.6) + acc) * T * T) / T, 0.3, 6);
-            d.vx = o.vx * 0.96 + fx * extra - fy * steer;
-            d.vy = o.vy * 0.96 + fy * extra + fx * steer;
+            // 선수 속도를 미는 방향(앞)과 옆으로 나눠: 앞은 조금 덜(0.96) + 세기, 옆은 선수와 같이 + 모으기
+            const vf = o.vx * fx + o.vy * fy, vl = -o.vx * fy + o.vy * fx;
+            d.vx = fx * (vf * 0.96 + extra) - fy * (vl + steer);
+            d.vy = fy * (vf * 0.96 + extra) + fx * (vl + steer);
           }
         }
         const rx = b.x - o.x, ry = b.y - o.y;
