@@ -9,6 +9,8 @@
   g.introT = 0;
   await w(1500);
   const p = g.controlled;
+  const fig = g._figs.find((f) => f.p === p), T = window.THREE, fv = new T.Vector3();
+  const footPos = () => fig?.sk ? fig.sk.bones.foot[p.tapFoot || -1].getWorldPosition(fv) : null;
   const out = [];
   for (const k of [null, "ArrowLeft", "ArrowUp"]) {
     for (const o of g.players) if (o !== p && o.role !== "GK") { o.x = o.team === p.team ? -45 : 48; o.y = (o.slotIdx - 5) * 5; o.speed = 0.1; }
@@ -18,7 +20,7 @@
     g.ball.owner = m; g.ball.x = m.x + 0.4; g.ball.y = m.y;
     await w(300);
     fn.doPass(m, "short", p);
-    let pressed = false, inSpeed = 0, maxGain = 0, touchAt = null, wasRecv = false, pt = g.time, px = g.ball.x, py = g.ball.y;
+    let reachOut = 0, footAtTouch = 9, pressed = false, inSpeed = 0, maxGain = 0, touchAt = null, wasRecv = false, pt = g.time, px = g.ball.x, py = g.ball.y;
     await w(2200, () => {
       const dtg = g.time - pt; if (dtg <= 0) return;
       const bv = Math.hypot(g.ball.x - px, g.ball.y - py) / dtg;
@@ -27,11 +29,15 @@
       const recv = g.ball.owner === p && !!p.drib?.recv;
       if (recv && !wasRecv) inSpeed = bv;
       if (recv) maxGain = Math.max(maxGain, bv - inSpeed);           // 받는 중 공이 빨라지면 끌어당긴 것
+      const f = footPos();
+      if (recv && f) reachOut = Math.max(reachOut, Math.hypot(f.x - p.x, -f.z - p.y)); // 받는 발이 몸에서 얼마나 멀리 나가나 (공으로 뻗어 늘어나면 큼)
+      if (wasRecv && !recv && g.ball.owner === p && f && footAtTouch === 9) footAtTouch = Math.hypot(f.x - g.ball.x, -f.z - g.ball.y);
       if (wasRecv && !recv && g.ball.owner === p && touchAt == null) touchAt = d; // 첫 터치 때 몸–공 거리
       wasRecv = recv; pt = g.time; px = g.ball.x; py = g.ball.y;
     });
     if (k) key("keyup", k);
-    out.push({ got: g.ball.owner === p, gain: +maxGain.toFixed(2), touchAt: touchAt == null ? 9 : +touchAt.toFixed(2) });
+    out.push({ got: touchAt != null, // 첫 터치까지 했으면 받은 것
+      gain: +maxGain.toFixed(2), touchAt: touchAt == null ? 9 : +touchAt.toFixed(2), reach: +reachOut.toFixed(2), foot: +footAtTouch.toFixed(2) });
     await w(300);
   }
   return { cases: out };

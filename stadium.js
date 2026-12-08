@@ -916,6 +916,7 @@
       push:    { f: 0.6,  a: 0,    s: 0.55, yaw: 0,    pitch: 0 },
       knock:   { f: 0.8,  a: 0,    s: 0.6,  yaw: 0,    pitch: -0.2 },
       close:   { f: 0.4,  a: 0.25, s: 0.4,  yaw: 0.7,  pitch: 0 },
+      trap:    { f: 0.35, a: 0.3,  s: 0.35, yaw: 0.85, pitch: 0.2 },  // 공 받기: 발 안쪽을 공 쪽으로 세우고 발끝을 살짝 든다
       inside:  { f: 0.45, a: 0.55, s: 0.45, yaw: 0.9,  pitch: 0 },
       outside: { f: 0.45, a: -0.4, s: 0.45, yaw: -0.6, pitch: 0 },
       sole:    { f: 1.35, a: 0,    s: 0,    yaw: 0,    pitch: 0.9,  sole: true },
@@ -1303,10 +1304,24 @@
         const shinOld = foot.getWorldPosition(_w[4]).sub(kneeP);
         // 발목이 갈 곳: 공 바로 뒤(인사이드는 공의 바깥쪽 옆, 아웃사이드는 안쪽 옆), 발바닥 세우기는 공 위.
         const bb = game.ball;
-        const target = _tapT.set(bb.x, 0.1, -bb.y).addScaledVector(fwd, pose.sole ? -0.04 : -0.17);
-        const lat = p.tapType === "inside" || p.tapType === "close" ? 0.07 : p.tapType === "outside" ? -0.07 : 0;
-        target.addScaledVector(left, sgn * lat);
-        if (pose.sole) target.y = 0.27;
+        let target;
+        if (p.tapType === "trap") {
+          // 공 받기: 멀리 있는 공으로 발을 뻗지 않는다. 공이 올 자리(발 앞 0.4m, 받는 발 쪽)에서 발을 들고 기다리다가
+          // 공이 그 자리에 다가오면 발이 공 쪽으로 옮겨 가 닿고, 닿은 뒤에는 몸 쪽으로 살짝 당기며(받아 죽이기) 내린다.
+          const u = 1 - p.tapT / (p.tapDur || 0.6), hit = p.tapHit || 0.5;
+          target = _tapT.set(p.x, 0.1, -p.y).addScaledVector(fwd, 0.4).addScaledVector(left, sgn * 0.1);
+          const bp = _w[7].set(bb.x, 0.1, -bb.y);
+          target.lerp(bp, Math.min(1, Math.max(0, 1 - (bp.distanceTo(target) - 0.12) / 0.5)));
+          target.addScaledVector(fwd, -0.16).addScaledVector(left, sgn * 0.07);
+          const after = u > hit ? Math.min(1, (u - hit) / (1 - hit)) : 0;
+          target.y = 0.1 + 0.07 * (1 - after);
+          target.addScaledVector(fwd, -0.08 * Math.sin(Math.PI * after));
+        } else {
+          target = _tapT.set(bb.x, 0.1, -bb.y).addScaledVector(fwd, pose.sole ? -0.04 : -0.17);
+          const lat = p.tapType === "inside" || p.tapType === "close" ? 0.07 : p.tapType === "outside" ? -0.07 : 0;
+          target.addScaledVector(left, sgn * lat);
+          if (pose.sole) target.y = 0.27;
+        }
         // 두 관절 IK: 엉덩이(H)·무릎(K)·발목(A). 무릎은 앞쪽으로 굽는다.
         const L1 = kneeP.distanceTo(hipP), L2 = s.shinLen[sgn];
         const toA = _w[2].subVectors(target, hipP);
@@ -1416,12 +1431,16 @@
         // 골키퍼는 공이 30m 안에 오면 무릎을 굽히고 두 팔을 벌린 준비 자세.
         const gkAlert = p.role === "GK" && Math.hypot(b.x - p.x, b.y - p.y) < 30 && !dive ? 1 : 0;
         fig.ready = ease(fig.ready, gkAlert - fig.ready);
+        // 나에게 오는 패스를 기다릴 때(10m 안·천천히)는 무릎을 살짝 굽혀 받을 자세를 잡는다 (허리에 손 올린 채 받지 않게).
+        const rcvNow = !p.kickAnim && speed < 3.5 && ((!b.owner && b.passTarget?.player === p && Math.hypot(b.x - p.x, b.y - p.y) < 10) || (b.owner === p && p.drib?.recv)) ? 1 : 0;
+        fig.rcv = ease(fig.rcv || 0, rcvNow - (fig.rcv || 0));
+
         const cheerKind = dead?.type === "goal" ? p.cheer : null;
         fig.cheer = ease(fig.cheer, (cheerKind ? 1 : 0) - fig.cheer);
         const throwing = dead?.type === "throwin" && dead.thrower === p ? 1 : 0;
         fig.overhead = ease(fig.overhead, throwing - fig.overhead);
         fig.shield = ease(fig.shield, (p.shielding ? 1 : 0) - fig.shield);
-        const crouch = Math.max(jockey, fig.ready * 0.8, fig.shield * 0.45);
+        const crouch = Math.max(jockey, fig.ready * 0.8, fig.shield * 0.45, fig.rcv * 0.3);
         // 헤딩(고개를 앞으로 튕김)·가슴 트래핑(가슴을 내밂)·오버헤드킥·넘어짐 진행도
         const hd = p.header > 0 ? Math.sin(Math.PI * (1 - p.header / 0.35)) : 0;
         const ch = p.chest > 0 ? Math.sin(Math.PI * (1 - p.chest / 0.42)) : 0;
@@ -1555,7 +1574,7 @@
             if (tt === "sole") { hipX -= 0.75 * tap; kneeX = kneeX * (1 - tap) + 0.95 * tap; }
             else if (tt === "inside") { hipX -= 0.32 * tap; kneeX = kneeX * (1 - 0.5 * tap) + 0.2 * tap; hipZ -= sign * 0.38 * tap; }
             else if (tt === "outside") { hipX -= 0.32 * tap; kneeX = kneeX * (1 - 0.5 * tap) + 0.2 * tap; hipZ += sign * 0.3 * tap; }
-            else if (tt === "close") { hipX -= 0.3 * tap; kneeX = kneeX * (1 - 0.4 * tap) + 0.25 * tap; hipZ -= sign * 0.2 * tap; }
+            else if (tt === "close" || tt === "trap") { hipX -= 0.3 * tap; kneeX = kneeX * (1 - 0.4 * tap) + 0.25 * tap; hipZ -= sign * 0.2 * tap; }
             else { hipX -= (tt === "knock" ? 0.55 : 0.42) * tap; kneeX = kneeX * (1 - 0.55 * tap) + 0.12 * tap; }
           }
           if (kickLeg) {

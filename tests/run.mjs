@@ -23,7 +23,9 @@ const CHECKS = {
   "offside": (r) => [!!r.event && r.state === "dead", `오프사이드 판정: ${r.event || "없음"}`],
   "fouls": (r) => [r.cards + r.advantages > 0 && r.sentOffAfterTwoYellows, `카드 ${r.cards}장, 어드밴티지 ${r.advantages}번, 경고 두 장이면 퇴장: ${r.sentOffAfterTwoYellows}`],
   "practice": (r) => [r.shoot && r.freekick && r.duel && r.back, `슛 ${r.shoot} · 프리킥 ${r.freekick} · 1대1 ${r.duel} · 경기로 돌아가기 ${r.back}`],
-  "receive": (r) => [r.cases.every((c) => c.got && c.gain < 1 && c.touchAt < 0.75), "공 받기 " + r.cases.map((c, i) => ["서서", "달려 나가며", "옆 방향키"][i] + " 첫 터치 " + c.touchAt + "m·끌림 " + c.gain + "m/s").join(" / ") + " (기준 0.75m 이하·1m/s 미만)"],
+  "receive": (r) => [r.cases.every((c) => c.got && c.gain < 1 && c.touchAt < 0.75 && c.reach < 0.55 && c.foot < 0.35),
+    "공 받기 " + r.cases.map((c, i) => ["서서", "달려 나가며", "옆 방향키"][i] + (c.got ? "" : "(못 받음)") + " 첫 터치 " + c.touchAt + "m·발–공 " + c.foot + "m·발 뻗음 " + c.reach + "m·끌림 " + c.gain + "m/s").join(" / ")
+    + " (기준 첫 터치 0.75m·발–공 0.35m·발 뻗음 0.55m 이하, 끌림 1m/s 미만)"],
   "ball-near-feet": (r) => [r.farPct <= 2 && r.maxFoot <= 1.3 && r.lost === 0, `발–공 거리 0.9m 넘는 프레임 ${r.farPct}% · 가장 멀 때 ${r.maxFoot}m · 잃음 ${r.lost} (기준 2% 이하·1.3m 이하·0)`],
   "fps": (r) => [true, `실사 모형 ${r.skinnedFps}fps · 가볍게 ${r.lightFps}fps (참고용)`],
 };

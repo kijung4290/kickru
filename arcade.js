@@ -2830,6 +2830,7 @@
   const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
   // look: 천천히 움직이거나 서 있을 때 바라볼 방향(보통 공). 없으면 가는 방향을 본다.
+  const TRAP_PRE = 0.32, TRAP_POST = 0.3; // 공 받기 동작: 닿기 전 발 드는 시간, 닿은 뒤 받아 죽이고 내리는 시간(초)
   const DRIB_REACH = 0.85; // 드리블 중 방향을 틀며 공을 건드릴 수 있는 거리(m, 몸 중심에서)
   // 한 걸음 주기(왼발·오른발 한 번씩)에 나아가는 거리(m): 걷기 1.45 → 조깅 4.0 → 전력 질주 5.2 (모션 캡처 발 움직임으로 잰 값)
   function gaitCycleLen(v) {
@@ -3173,6 +3174,8 @@
         b.z += r.vz * dt - GRAVITY * dt * dt / 2; r.vz -= GRAVITY * dt;
         if (b.z <= 0.11) { b.z = 0.11; r.vz = r.vz < -1.5 ? -r.vz * 0.3 : 0; }
         b.vx = r.vx; b.vy = r.vy; b.vz = r.vz;
+        // 받는 발 동작 시계: 공이 닿기 TRAP_PRE초 전부터 발을 들어 마중 자세를 잡고, 닿는 순간이 동작의 최고점이 된다.
+        if (o.tapType === "trap") o.tapT = TRAP_POST + Math.min(TRAP_PRE, gd / Math.max(rs, 0.5));
         // 발에 가장 가까워진 순간(더 가까워지지 않거나 몸 쪽으로 파고들 때) 닿은 것으로 본다
         const nearest = gd < 0.16 + rs * dt || (r.gd != null && gd > r.gd && gd < 0.6) || dist(b.x, b.y, o.x, o.y) < 0.32;
         // 공에서 멀어지는 쪽으로 달려가 버리면 받지 못한다: 공은 그대로 굴러가는 빈 공이 된다.
@@ -3197,6 +3200,7 @@
             d.vy = Math.sin(dir) * push + (r.vy - o.vy) * 0.08;
             d.next = game.time + 0.2;
           } else { d.active = false; d.vx = d.vy = 0; }
+          if (o.tapType === "trap") o.tapT = TRAP_POST; // 닿은 순간 = 동작의 최고점, 이제 공을 받아 죽이며 발을 내린다
           sfx("kick", 0.25);
         }
       } else if (close) {
@@ -3543,11 +3547,10 @@
         if (!best.holding && reachIn > 0.55) {
           d.recv = { vx: inc.vx, vy: inc.vy, vz: inc.vz, t: 0 };
           b.vx = inc.vx; b.vy = inc.vy; b.vz = inc.vz; b.z = inc.z;
-          // 받는 발 동작이 공이 닿을 때 최고점이 되게 (닿기까지 걸릴 시간을 어림)
-          const close = Math.max(3, Math.hypot(inc.vx - best.vx, inc.vy - best.vy));
-          const tHit = clamp((reachIn - 0.45) / close, 0.04, 0.6);
-          best.tapType = "close"; best.tapFoot = best.foot || -1;
-          best.tapDur = Math.max(TAP_TIME, tHit + 0.1); best.tapHit = tHit / best.tapDur; best.tapT = best.tapDur;
+          // 받는 동작(trap): 공이 오는 쪽 발로 받는다. 시작 시점은 updateBall이 공이 닿을 때까지 남은 시간으로 매 프레임 맞춘다.
+          const sideIn = -(b.x - best.x) * Math.sin(best.heading) + (b.y - best.y) * Math.cos(best.heading);
+          best.tapType = "trap"; best.tapFoot = Math.abs(sideIn) < 0.15 ? best.foot || -1 : sideIn > 0 ? 1 : -1;
+          best.tapDur = TRAP_PRE + TRAP_POST; best.tapHit = TRAP_PRE / best.tapDur; best.tapT = best.tapDur;
         } else {
           if (best.moving > 1.6) {
             d.active = true;
