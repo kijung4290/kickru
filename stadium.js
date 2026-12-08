@@ -913,14 +913,18 @@
     const _aU = new T.Vector3(), _aL = new T.Vector3(), _aN = new T.Vector3(), _aF = new T.Vector3(), _aS = new T.Vector3(); // 팔 흔들기 임시 벡터
     const _tapL = new T.Vector3(), _tapD = new T.Vector3(), _tapT = new T.Vector3(), _tapQ = new T.Quaternion(), _tapQ2 = new T.Quaternion();
     // 드리블 터치 종류별 자세 (모션 캡처 위에 더함): f 허벅지 앞으로, a 몸 안쪽으로(음수 = 바깥), s 정강이 펴기, yaw 발끝 바깥으로, pitch 발끝 들기
+    // lat: 발목을 공 옆으로 비키는 거리(+면 몸 안쪽, 발 안쪽이 공을 향함), back: 공 뒤로 떨어진 거리, y: 발목 높이(발바닥 터치)
     const TAP_POSE = {
-      push:    { f: 0.6,  a: 0,    s: 0.55, yaw: 0,    pitch: 0 },
-      knock:   { f: 0.8,  a: 0,    s: 0.6,  yaw: 0,    pitch: -0.2 },
-      close:   { f: 0.4,  a: 0.25, s: 0.4,  yaw: 0.7,  pitch: 0 },
-      trap:    { f: 0.35, a: 0.3,  s: 0.35, yaw: 0.85, pitch: 0.2 },  // 공 받기: 발 안쪽을 공 쪽으로 세우고 발끝을 살짝 든다
-      inside:  { f: 0.45, a: 0.55, s: 0.45, yaw: 0.9,  pitch: 0 },
-      outside: { f: 0.45, a: -0.4, s: 0.45, yaw: -0.6, pitch: 0 },
-      sole:    { f: 1.35, a: 0,    s: 0,    yaw: 0,    pitch: 0.9,  sole: true },
+      push:    { f: 0.6,  a: 0,    s: 0.55, yaw: 0,    pitch: -0.2,  lat: 0,     back: 0.17 }, // 발등: 발끝을 내려 공 뒤를 민다
+      knock:   { f: 0.8,  a: 0,    s: 0.6,  yaw: 0,    pitch: -0.3,  lat: 0,     back: 0.17 },
+      close:   { f: 0.4,  a: 0.25, s: 0.4,  yaw: 0.7,  pitch: 0,     lat: 0.07,  back: 0.17 }, // 인사이드 툭
+      infoot:  { f: 0.45, a: 0.25, s: 0.45, yaw: 0.6,  pitch: -0.05, lat: 0.06,  back: 0.17 },
+      outfoot: { f: 0.45, a: -0.2, s: 0.45, yaw: -0.5, pitch: -0.1,  lat: -0.07, back: 0.15 }, // 아웃사이드: 발 바깥쪽으로 밀기
+      trap:    { f: 0.35, a: 0.3,  s: 0.35, yaw: 0.85, pitch: 0.2,   lat: 0.07,  back: 0.16 },  // 공 받기: 발 안쪽을 공 쪽으로 세우고 발끝을 살짝 든다
+      inside:  { f: 0.45, a: 0.55, s: 0.45, yaw: 0.9,  pitch: 0,     lat: 0.07,  back: 0.17 },
+      outside: { f: 0.45, a: -0.4, s: 0.45, yaw: -0.6, pitch: 0,     lat: -0.07, back: 0.17 },
+      sole:    { f: 1.35, a: 0,    s: 0,    yaw: 0,    pitch: 0.9,   lat: 0,     back: 0.04, y: 0.27, sole: true },
+      roll:    { f: 1.0,  a: 0,    s: 0.1,  yaw: 0.1,  pitch: 0.75,  lat: 0,     back: 0.0,  y: 0.24, sole: true }, // 발바닥으로 공 위를 굴려 앞으로
     };
     let disposed = false;
     function loadSkinned() {
@@ -1329,35 +1333,38 @@
           if (s.bones.wrist[sg]) aimBone(s.bones.wrist[sg], dLow, wProc);
         }
       }
-      // 드리블 터치: 모션 캡처 달리기 위에 주발 허벅지를 앞으로 조금 더 내밀고 정강이를 펴 공을 툭 민다.
-      const tapW = fig.tapW || 0;
-      if (tapW > 0.01 && wLeg < 0.3) {
-        const sgn = p.tapFoot || p.foot || -1;
-        const pose = TAP_POSE[p.tapType] || TAP_POSE.push;
+      // 드리블 터치: 모션 캡처 달리기 위에서 터치하는 발을 공으로 옮긴다 (발마다 따로, 가중치는 그림 쪽에서 부드럽게 오르내림).
+      //  닿기 전: 공 뒤(모양에 따라 옆·위)로 발목을 가져간다. 닿은 뒤: 공을 따라가지 않고 닿은 자리에 발을 디딘 채 가중치만 내려
+      //  달리기 동작으로 돌아간다 → 디딘 발이 공에 끌려 미끄러지지 않는다.
+      if (wLeg < 0.3 && fig.tapF) for (const sgn of [1, -1]) {
+        const tf = fig.tapF[sgn], tapW = tf.w;
+        if (tapW <= 0.01) continue;
+        const style = tf.style || "push";
+        const pose = TAP_POSE[style] || TAP_POSE.push;
         const upB = s.bones.upLeg[sgn], low = s.bones.lowLeg[sgn], foot = s.bones.foot[sgn];
         const fwd = _w[3].set(Math.cos(p.heading), 0, -Math.sin(p.heading));
         const left = _tapL.set(-Math.sin(p.heading), 0, -Math.cos(p.heading)); // 몸 왼쪽 (세계)
         const kneeP = low.getWorldPosition(_w[0]), hipP = upB.getWorldPosition(_w[1]);
         const shinOld = foot.getWorldPosition(_w[4]).sub(kneeP);
-        // 발목이 갈 곳: 공 바로 뒤(인사이드는 공의 바깥쪽 옆, 아웃사이드는 안쪽 옆), 발바닥 세우기는 공 위.
         const bb = game.ball;
         let target;
-        if (p.tapType === "trap") {
+        if (style === "trap") {
           // 공 받기: 멀리 있는 공으로 발을 뻗지 않는다. 공이 올 자리(발 앞 0.4m, 받는 발 쪽)에서 발을 들고 기다리다가
           // 공이 그 자리에 다가오면 발이 공 쪽으로 옮겨 가 닿고, 닿은 뒤에는 몸 쪽으로 살짝 당기며(받아 죽이기) 내린다.
-          const u = 1 - p.tapT / (p.tapDur || 0.6), hit = p.tapHit || 0.5;
           target = _tapT.set(p.x, 0.1, -p.y).addScaledVector(fwd, 0.4).addScaledVector(left, sgn * 0.1);
           const bp = _w[7].set(bb.x, 0.1, -bb.y);
           target.lerp(bp, Math.min(1, Math.max(0, 1 - (bp.distanceTo(target) - 0.12) / 0.5)));
           target.addScaledVector(fwd, -0.16).addScaledVector(left, sgn * 0.07);
-          const after = u > hit ? Math.min(1, (u - hit) / (1 - hit)) : 0;
+          const after = tf.after;
           target.y = 0.1 + 0.07 * (1 - after);
           target.addScaledVector(fwd, -0.08 * Math.sin(Math.PI * after));
+        } else if (tf.after > 0 && tf.planted) {
+          target = _tapT.copy(tf.plant); // 닿은 자리에 디딘 채
         } else {
-          target = _tapT.set(bb.x, 0.1, -bb.y).addScaledVector(fwd, pose.sole ? -0.04 : -0.17);
-          const lat = p.tapType === "inside" || p.tapType === "close" ? 0.07 : p.tapType === "outside" ? -0.07 : 0;
-          target.addScaledVector(left, sgn * lat);
-          if (pose.sole) target.y = 0.27;
+          // 발목이 갈 곳: 공 뒤(인사이드는 공 바깥쪽 옆, 아웃사이드는 안쪽 옆), 발바닥 터치는 공 위. 터치마다 옆 자리가 조금씩 다르다.
+          target = _tapT.set(bb.x, pose.y || 0.1, -bb.y).addScaledVector(fwd, -pose.back);
+          target.addScaledVector(left, sgn * (pose.lat + tf.var * 0.025));
+          if (tf.after > 0) { tf.plant.copy(target); tf.plant.y = pose.sole ? 0.14 : 0.1; tf.planted = true; target.copy(tf.plant); }
         }
         // 두 관절 IK: 엉덩이(H)·무릎(K)·발목(A). 무릎은 앞쪽으로 굽는다.
         const L1 = kneeP.distanceTo(hipP), L2 = s.shinLen[sgn];
@@ -1377,8 +1384,8 @@
         const tip = low.getWorldPosition(_w[7]).addScaledVector(shinNew, s.shinLen[sgn]);
         foot.position.copy(foot.parent.worldToLocal(tip));
         _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
-        // 발 돌리기: 인사이드는 발끝을 바깥으로(발 안쪽이 공을 향함), 아웃사이드는 안으로, 발바닥은 발끝을 든다
-        _tapQ.setFromAxisAngle(UP, sgn * pose.yaw * tapW);
+        // 발 돌리기: 인사이드는 발끝을 바깥으로(발 안쪽이 공을 향함), 아웃사이드는 안으로, 발등은 발끝을 내리고, 발바닥은 발끝을 든다
+        _tapQ.setFromAxisAngle(UP, sgn * (pose.yaw + tf.var * 0.12) * tapW);
         _tapQ2.setFromAxisAngle(left, -pose.pitch * tapW);
         _q2.premultiply(_tapQ2).premultiply(_tapQ);
         foot.parent.getWorldQuaternion(_q1).invert().multiply(_q2);
@@ -1503,11 +1510,29 @@
         // 준비 동작: 사용자가 슛을 모으는 중이거나 AI가 차기 직전
         const windingUp = Math.max(game.charging && p === game.controlled ? game.charge : 0, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
         const tackling = p.tackle > 0 && !slide ? sampleKeys(POKE, 1 - p.tackle / 0.38, false) : null;
-        // 드리블 터치(툭): 0.22초 동안 솟았다 내려오는 곡선. 다른 큰 동작 중에는 쓰지 않는다.
-        // 맞히는 순간(tapHit, 보통 45%)에 발이 공에 닿도록 그 순간을 최고점으로 하는 곡선
+        // 드리블 터치(툭): 다른 큰 동작 중에는 쓰지 않는다.
+        // 맞히는 순간(tapHit)이 최고점인 곡선. 오르내림 모두 부드러운 S자(smoothstep)라 시작·끝에서 다리가 툭 튀지 않는다.
         const tapU = p.tapT > 0 ? 1 - p.tapT / (p.tapDur || 0.22) : 0, tapHit = p.tapHit || 0.45;
-        const tap = p.tapT > 0 && !p.kickAnim && !slide && !tackling ? Math.sin(Math.PI * 0.5 * (tapU < tapHit ? tapU / tapHit : 1 + (tapU - tapHit) / (1 - tapHit))) : 0;
-        fig.tapW = tap;
+        const smooth = (x) => { const c = Math.min(1, Math.max(0, x)); return c * c * (3 - 2 * c); };
+        const tapOn = p.tapT > 0 && !p.kickAnim && !slide && !tackling;
+        const tap = tapOn ? (tapU < tapHit ? smooth(tapU / tapHit) : smooth(1 - (tapU - tapHit) / (1 - tapHit))) : 0;
+        // 발마다 따로 가중치를 둔다: 새 터치가 앞 터치를 끊거나 발이 바뀌어도, 각 발은 초당 속도 제한으로 따라가 끊김이 없다.
+        const tf = fig.tapF || (fig.tapF = { 1: { w: 0, style: "push", var: 0, after: 0, plant: new T.Vector3(), planted: false }, [-1]: { w: 0, style: "push", var: 0, after: 0, plant: new T.Vector3(), planted: false } });
+        const newTouch = p.tapT > (fig.lastTapT || 0) + 1e-4; // tapT가 다시 늘었다 = 새 터치
+        fig.lastTapT = p.tapT || 0;
+        const curFoot = p.tapFoot || p.foot || -1;
+        for (const sg of [1, -1]) {
+          const f = tf[sg];
+          let goal = 0;
+          if (tapOn && sg === curFoot) {
+            if (newTouch) { f.style = p.tapStyle || p.tapType || "push"; f.var = p.tapVar || 0; f.planted = false; }
+            goal = tap;
+            f.after = tapU > tapHit ? (tapU - tapHit) / (1 - tapHit) : 0;
+          } else if (f.w > 0) f.after = 1; // 끊긴 터치는 내려놓는 중으로 본다
+          const rate = elapsed * (goal > f.w ? 9 : 6); // 0→1에 최소 0.11초, 1→0에 0.17초
+          f.w += Math.max(-rate, Math.min(rate, goal - f.w));
+        }
+        fig.tapW = Math.max(tf[1].w, tf[-1].w);
         if (tackling) {
           root.position.x += Math.cos(p.heading) * tackling[7];
           root.position.z -= Math.sin(p.heading) * tackling[7];

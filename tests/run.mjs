@@ -28,6 +28,8 @@ const CHECKS = {
     + " (기준 첫 터치 0.75m·발–공 0.35m·발 뻗음 0.55m 이하, 끌림 1m/s 미만)"],
   "ball-near-feet": (r) => [r.farPct <= 2 && r.maxFoot <= 1.3 && r.lost === 0, `발–공 거리 0.9m 넘는 프레임 ${r.farPct}% · 가장 멀 때 ${r.maxFoot}m · 잃음 ${r.lost} (기준 2% 이하·1.3m 이하·0)`],
   "arm-swing": (r) => [r.skipped || (r.corr < -0.5 && r.swingDeg >= 40 && r.wristDeg <= 25), r.skipped ? "실사 모형 없음 (건너뜀)" : `달릴 때 오른팔–오른 다리 앞뒤 상관 ${r.corr} (반대로 흔들림) · 팔 흔드는 폭 ${r.swingDeg}° · 서 있을 때 손목 꺾임 ${r.wristDeg}° (기준 상관 −0.5 이하·폭 40° 이상·손목 25° 이하)`],
+  "touch-smooth": (r) => [r.touches >= 6 && r.riseP10 >= 0.1 && r.maxRate <= 15 && r.styles.length >= 3,
+    `터치 ${r.touches}번 · 시작→닿기 시간(하위 10%) ${r.riseP10}초 · 다리 가중치 바뀌는 빠르기 최대 ${r.maxRate}/초 · 터치 모양 ${r.styles.length}가지(${r.styles.join(", ")}) (기준 0.1초 이상·15/초 이하·3가지 이상)`],
   "fps": (r) => [true, `실사 모형 ${r.skinnedFps}fps · 가볍게 ${r.lightFps}fps (참고용)`],
 };
 

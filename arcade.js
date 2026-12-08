@@ -2831,7 +2831,16 @@
 
   // look: 천천히 움직이거나 서 있을 때 바라볼 방향(보통 공). 없으면 가는 방향을 본다.
   const TRAP_PRE = 0.32, TRAP_POST = 0.3; // 공 받기 동작: 닿기 전 발 드는 시간, 닿은 뒤 받아 죽이고 내리는 시간(초)
-  const DRIB_REACH = 0.85; // 드리블 중 방향을 틀며 공을 건드릴 수 있는 거리(m, 몸 중심에서)
+  const DRIB_REACH = 0.85;
+  // 드리블 터치의 보이는 모양(공 움직임은 type이 정한다): 달리며 미는 터치는 발등 55%·아웃사이드 25%·인사이드 20%,
+  // 질주 치고 나가기는 발등·아웃사이드, 천천히 몰 때는 인사이드·아웃사이드 툭툭에 가끔 발바닥으로 굴리기.
+  function tapStyleFor(o, type) {
+    const r = Math.random();
+    if (type === "push") return r < 0.55 ? "push" : r < 0.8 ? "outfoot" : "infoot";
+    if (type === "knock") return r < 0.7 ? "knock" : "outfoot";
+    if (type === "close") return o.moving < 0.8 || r < 0.5 ? "close" : r < 0.78 ? "outfoot" : "roll";
+    return type;
+  } // 드리블 중 방향을 틀며 공을 건드릴 수 있는 거리(m, 몸 중심에서)
   // 한 걸음 주기(왼발·오른발 한 번씩)에 나아가는 거리(m): 걷기 1.45 → 조깅 4.0 → 전력 질주 5.2 (모션 캡처 발 움직임으로 잰 값)
   function gaitCycleLen(v) {
     const walk = clamp(1 - (v - 1.8) / 0.9, 0, 1), sprint = clamp((v - 5.6) / 1.1, 0, 1);
@@ -2874,7 +2883,8 @@
         if (bs > 0.8) {
           const ux = ball.vx / bs, uy = ball.vy / bs;
           const along = rx * ux + ry * uy, side = -rx * uy + ry * ux;
-          const follow = clamp(bs + (along - 0.5) * 3, 0, p.speed * 1.05);
+          // 길게 쳐 놓은 공(0.9m 넘게 앞)은 전력으로 따라간다
+          const follow = clamp(bs + (along - 0.5) * 3, 0, p.speed * (along > 0.9 ? 1.28 : 1.05));
           targetVx = ux * follow - uy * side * 2;
           targetVy = uy * follow + ux * side * 2;
         }
@@ -3227,7 +3237,18 @@
         b.vy = o.vy;
       } else {
         // 터치 사이에는 공이 혼자 굴러가며 잔디에 느려진다. 선수가 따라잡으면 주발로 다시 툭 친다.
-        if (!d.active) { d.active = true; d.vx = o.vx; d.vy = o.vy; }
+        if (!d.active) {
+          d.active = true; d.vx = o.vx; d.vy = o.vy;
+          // 서 있다가 몰기 시작: 0.12초 뒤 주발로 공을 살짝 밀며 출발한다. 기다리면 선수가 빨리 붙어 공이 몸 밑으로 들어가
+          // 급한 터치(발이 공으로 확 튐)가 나온다.
+          if (!d.pending) {
+            const st = 0.5 * gaitCycleLen(o.moving) / Math.max(o.moving, 0.4);
+            o.tapType = "close"; o.tapStyle = tapStyleFor(o, "close"); o.tapVar = Math.random() * 2 - 1; o.tapFoot = o.foot || -1;
+            o.tapDur = 0.3; o.tapHit = 0.12 / 0.3; o.tapT = o.tapDur;
+            d.pending = { at: game.time + 0.12, type: "close", steps: 1, stepTime: st, footSpot, cut: false };
+            d.next = game.time + 0.2;
+          }
+        }
         const sp = Math.hypot(d.vx, d.vy);
         const slow = sp > 0 ? rollSpeedAfter(sp, dt) / sp : 0;
         d.vx *= slow; d.vy *= slow;
@@ -3250,7 +3271,7 @@
             const wx = Math.cos(wantDir), wy = Math.sin(wantDir);
             const vNow = Math.max(0, o.vx * wx + o.vy * wy), vGoal = Math.max(o.wantSpeed || o.moving, 2);
             const T = clamp(2 * q.stepTime, 0.4, 0.9);
-            const vAvg = vNow + (vGoal - vNow) * 0.7; // 가속이 빨라 두 걸음 안에 거의 목표 속도
+            const vAvg = vNow + (vGoal - vNow) * 0.5; // 두 걸음 동안의 평균 속도 (몸을 튼 뒤 다시 빨라지는 데 시간이 걸린다)
             const ahead = vAvg * T + q.footSpot + 0.1;
             const tx = o.x + wx * ahead + (o.vx - wx * vNow) * 0.08, ty = o.y + wy * ahead + (o.vy - wy * vNow) * 0.08;
             const dx = tx - b.x, dy = ty - b.y, L = Math.hypot(dx, dy) || 0.01;
@@ -3268,7 +3289,8 @@
             const steer = clamp((lat - sd) / Math.max(T, 0.25), -2, 2);
             // 가속 중이면 그만큼 선수가 더 다가오므로 더 멀리 민다
             // 속도를 올리려는 중이면 곧 다가올 만큼 더 멀리 민다: 목표 속도까지 남은 차이 Δv를 금방 채우면 T초 동안 Δv·T 만큼 더 다가온다 (= ½·가속·T²)
-            const acc = clamp(2 * Math.max(0, (o.wantSpeed || o.moving) - o.moving) / Math.max(T, 0.2), 0, 10);
+            // (길게 치는 4걸음 터치는 그사이 가속을 다 채우지 못하는 일이 많아 덜 반영한다)
+            const acc = clamp(2 * Math.max(0, (o.wantSpeed || o.moving) - o.moving) / Math.max(T, 0.2), 0, q.steps > 2 ? 1.5 : 10);
             const extra = clamp((q.footSpot - a0 + 0.5 * (rollDecel(o.moving + 0.6) + acc) * T * T) / T, 0.3, 6);
             // 선수 속도를 미는 방향(앞)과 옆으로 나눠: 앞은 조금 덜(0.96) + 세기, 옆은 선수와 같이 + 모으기
             const vf = o.vx * fx + o.vy * fy, vl = -o.vx * fy + o.vy * fx;
@@ -3304,7 +3326,10 @@
           const tStrong = nextIn(strongFoot === 1 ? 0 : 0.5);
           const strongMiss = along + relV * tStrong - 0.5 * rollDecel(sp) * tStrong * tStrong <= footSpot - 0.28;
           for (const [foot, t] of [[1, nextIn(0)], [-1, nextIn(0.5)]]) {
-            if (t > 0.16) continue;
+            // 발이 공으로 가는 동작이 너무 급하지 않게 닿기 0.26초 전부터 미리 정한다.
+            // 0.1초도 안 남은 박자는 (공이 몸 밑으로 들어오거나 방향 전환 중이 아니면) 건너뛰고 다음 박자를 쓴다 → 발이 공으로 확 튀지 않는다.
+            if (t > 0.26) continue;
+            const hurry = t < 0.1;
             const predAlong = along + relV * t - 0.5 * rollDecel(sp) * t * t; // 공은 잔디에 느려진다
             const behind = predAlong <= footSpot - 0.28;
             const inFront = !behind && predAlong < footSpot + 0.32;
@@ -3317,6 +3342,7 @@
             }
             // 달릴 때는 주발로, 천천히 몰 때는 양발로 번갈아. 공이 몸 밑으로 들어오려 하면 어느 발이든.
             const footOK = foot === strongFoot || o.moving < 3.6 || behind || strongMiss;
+            if (hurry && !behind) continue;
             if ((inFront || behind) && footOK && (!plan || t < plan.t)) plan = { foot, t };
           }
           if (!plan && along < 0.18) plan = { foot: side >= 0 ? 1 : -1, t: 0.05 }; // 공이 몸 밑: 박자와 상관없이 바로
@@ -3343,15 +3369,16 @@
           const accel = (o.acceleration || 0) > 2 || (o.wantSpeed ?? 0) > o.moving + 1;
           const steps = charging || type === "close" || accel ? 1 : type === "knock" ? 4 : 2;
           const extra = 0; // 실제 세기는 미는 순간 공 위치로 정한다 (pending.steps)
-          // 공을 발 쪽으로 당기지 않는다 (순간이동 없음). 옆으로 많이 벗어났을 때만 살짝 모아 준다.
-          if (Math.abs(side) > 0.35) {
-            const pull = (Math.abs(side) - 0.35) * Math.sign(side) * 0.5;
-            b.x += forwardY * pull; b.y -= forwardX * pull;
-          }
+          // 공을 발 쪽으로 당기지 않는다 (순간이동 없음). 옆으로 벗어난 공은 미는 터치가 옆으로도 모아 준다.
           // 화면: 그 발이 가장 앞으로 뻗는 순간(plan.t 뒤)이 터치 동작의 최고점이 되게 한다.
           const t = Math.max(0.04, plan.t);
           o.tapType = type; o.tapFoot = foot;
-          o.tapDur = Math.max(TAP_TIMES[type], t + 0.1); o.tapHit = t / o.tapDur; o.tapT = o.tapDur;
+          // 보이는 터치 모양은 여러 가지 중에서 고른다 (공 움직임은 같다): 발등·아웃사이드·인사이드, 천천히 몰 때는 발바닥으로 굴리기도.
+          // tapVar는 터치마다 발 각도·자리를 조금씩 다르게 하는 값 (똑같은 동작 반복이 기계적으로 보이지 않게).
+          o.tapStyle = tapStyleFor(o, type);
+          o.tapVar = Math.random() * 2 - 1;
+          // 닿은 뒤 0.16초 넘게 걸쳐 달리기 동작으로 돌아간다
+          o.tapDur = Math.max(TAP_TIMES[type], t + 0.16); o.tapHit = t / o.tapDur; o.tapT = o.tapDur;
           d.pending = { at: game.time + t, type, steps, stepTime, footSpot, cut: type === "inside" || type === "outside" };
           d.next = game.time + t + 0.08;
         }
@@ -3549,7 +3576,7 @@
           b.vx = inc.vx; b.vy = inc.vy; b.vz = inc.vz; b.z = inc.z;
           // 받는 동작(trap): 공이 오는 쪽 발로 받는다. 시작 시점은 updateBall이 공이 닿을 때까지 남은 시간으로 매 프레임 맞춘다.
           const sideIn = -(b.x - best.x) * Math.sin(best.heading) + (b.y - best.y) * Math.cos(best.heading);
-          best.tapType = "trap"; best.tapFoot = Math.abs(sideIn) < 0.15 ? best.foot || -1 : sideIn > 0 ? 1 : -1;
+          best.tapType = best.tapStyle = "trap"; best.tapVar = 0; best.tapFoot = Math.abs(sideIn) < 0.15 ? best.foot || -1 : sideIn > 0 ? 1 : -1;
           best.tapDur = TRAP_PRE + TRAP_POST; best.tapHit = TRAP_PRE / best.tapDur; best.tapT = best.tapDur;
         } else {
           if (best.moving > 1.6) {
@@ -3558,7 +3585,7 @@
             d.vy = best.vy + (inc.vy - best.vy) * 0.12 + Math.sin(best.heading) * 1.4;
             d.next = game.time + 0.25;
           }
-          best.tapType = "close"; best.tapFoot = best.foot || -1; best.tapDur = TAP_TIME; best.tapHit = 0.45; best.tapT = TAP_TIME; // 첫 터치
+          best.tapType = best.tapStyle = "close"; best.tapVar = 0; best.tapFoot = best.foot || -1; best.tapDur = TAP_TIME; best.tapHit = 0.45; best.tapT = TAP_TIME; // 첫 터치
         }
         b.passFrom = null;
       }
