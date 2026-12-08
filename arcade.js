@@ -1011,6 +1011,9 @@
 
   // force(0~1): 얼마나 세게 찼는지. 킥 동작의 크기와 화면 흔들림에 쓴다.
   // 킥 동작 길이(초): 강한 슛·로빙은 팔로스루가 길고, 짧은 패스·터치는 짧다.
+  // 드리블: 굴러가는 공이 잔디에 느려지는 정도(m/s²)와 툭 치는 동작 시간(초)
+  const DRIBBLE_DECEL = 5;
+  const TAP_TIME = 0.22;
   const KICK_DURATION = { shot: 0.55, power: 0.62, finesse: 0.55, trivela: 0.55, chip: 0.5, lob: 0.5, cross: 0.5, pass: 0.36, touch: 0.25 };
 
   function kickBall(p, dx, dy, speed, lift, spin = 0, force = 0.5, kind = "pass") {
@@ -2676,6 +2679,7 @@
     p.dive = Math.max(0, p.dive - dt);
     p.slide = Math.max(0, p.slide - dt);
     p.tackle = Math.max(0, p.tackle - dt);
+    p.tapT = Math.max(0, (p.tapT || 0) - dt);
     p.kick = Math.max(0, p.kick - dt);
     p.kickAnim = Math.max(0, (p.kickAnim || 0) - dt);
     p.stun = Math.max(0, p.stun - dt);
@@ -2852,19 +2856,58 @@
     if (b.owner) {
       const o = b.owner;
       const run = clamp(o.moving / 8, 0, 1);
-      const touch = 0.5 + 0.5 * Math.cos(o.stride * 2);
-      const ahead = 0.37 + run * (0.28 + 0.37 * touch);
-      const lateral = Math.sin(o.stride) * run * 0.17;
       const forwardX = Math.cos(o.heading), forwardY = Math.sin(o.heading);
       const previousX = b.x, previousY = b.y;
-      // 골키퍼가 잡은 공은 가슴 높이 손에, 나머지는 발 앞에 둔다.
       const hands = o.holding ? 1 : 0;
-      const reach = hands ? 0.3 : ahead;
-      b.x = lerp(b.x, o.x + forwardX * reach - forwardY * lateral * (1 - hands), 1 - Math.exp(-14 * dt));
-      b.y = lerp(b.y, o.y + forwardY * reach + forwardX * lateral * (1 - hands), 1 - Math.exp(-14 * dt));
+      const d = o.drib || (o.drib = { active: false, vx: 0, vy: 0, next: 0 });
+      const footSpot = 0.4 + run * 0.12; // 공을 건드리는 발끝 자리 (몸 중심에서 앞으로)
+      const lat = (o.foot || -1) * 0.09;  // 주발 쪽으로 살짝 (오른발이면 오른쪽)
+      const spotX = o.x + forwardX * footSpot - forwardY * lat, spotY = o.y + forwardY * footSpot + forwardX * lat;
+      const gap = dist(b.x, b.y, spotX, spotY);
+      // 손에 든 공, 개인기, 거의 서 있을 때(공이 발 가까이)는 발밑에 붙여 다룬다.
+      const close = hands || o.skill || game.state !== "play" || (o.moving < 1.6 && (gap < 0.9 || Math.hypot(d.vx, d.vy) < 0.4));
+      if (close) {
+        d.active = false;
+        const touch = 0.5 + 0.5 * Math.cos(o.stride * 2);
+        const ahead = 0.37 + run * (0.28 + 0.37 * touch);
+        const lateral = Math.sin(o.stride) * run * 0.17;
+        const reach = hands ? 0.3 : ahead;
+        const k = 1 - Math.exp(-(gap > 0.6 && !hands ? 7 : 14) * dt);
+        b.x = lerp(b.x, o.x + forwardX * reach - forwardY * lateral * (1 - hands), k);
+        b.y = lerp(b.y, o.y + forwardY * reach + forwardX * lateral * (1 - hands), k);
+        b.vx = o.vx;
+        b.vy = o.vy;
+      } else {
+        // 터치 사이에는 공이 혼자 굴러가며 잔디에 느려진다. 선수가 따라잡으면 주발로 다시 툭 친다.
+        if (!d.active) { d.active = true; d.vx = o.vx; d.vy = o.vy; }
+        const sp = Math.hypot(d.vx, d.vy);
+        const slow = sp > 0 ? Math.max(0, 1 - DRIBBLE_DECEL * dt / sp) : 0;
+        d.vx *= slow; d.vy *= slow;
+        b.x += d.vx * dt;
+        b.y += d.vy * dt;
+        const rx = b.x - o.x, ry = b.y - o.y;
+        const along = rx * forwardX + ry * forwardY, side = -rx * forwardY + ry * forwardX;
+        const ballDir = Math.atan2(d.vy, d.vx);
+        const offCourse = sp > 1 && Math.abs(angleDiff(ballDir, o.heading)) > 0.55; // 몸을 틀었다 (방향 전환 터치)
+        if (game.time >= d.next && (along < footSpot + 0.08 || Math.abs(side) > 0.5 || offCourse)) {
+          // 터치: 공을 발 자리로 당겨 맞히고, 달리는 속도보다 조금 빠르게 앞으로 민다.
+          // 세게 달릴수록 멀리(최대 약 1m) 치고, 슛·패스를 모으는 중에는 발 가까이 짧게 친다.
+          const charging = o === game.controlled && (game.charging || game.passCharge);
+          const lead = charging ? 0.12 : 0.18 + run * 0.42 + (o.moving > 6.8 ? 0.32 : 0);
+          const extra = Math.sqrt(2 * DRIBBLE_DECEL * lead);
+          b.x = lerp(b.x, spotX, 0.65);
+          b.y = lerp(b.y, spotY, 0.65);
+          d.vx = o.vx * 0.96 + forwardX * extra;
+          d.vy = o.vy * 0.96 + forwardY * extra;
+          d.next = game.time + 0.2;
+          o.tapT = TAP_TIME; // 화면: 주발로 툭 치는 동작
+        }
+        // 선수가 갑자기 서서 공이 멀어졌는데 공도 거의 멈췄으면 발로 끌어온다.
+        if (o.moving < 1.6 && Math.hypot(d.vx, d.vy) < 0.4) { d.vx = d.vy = 0; }
+        b.vx = d.vx;
+        b.vy = d.vy;
+      }
       b.z = hands ? 1.05 : 0.11;
-      b.vx = o.vx;
-      b.vy = o.vy;
       b.vz = 0;
       b.rot += dist(b.x, b.y, previousX, previousY) / 0.11;
       if (Math.abs(b.x) > HALF_L || Math.abs(b.y) > HALF_W + 0.25) {
@@ -3030,6 +3073,15 @@
         // 감독 모드의 조작 전환은 monHasBall이 맡는다. 선수 모드는 늘 내 선수만 조작한다.
         monHasBall(best);
         b.assist = false;
+        // 첫 터치: 오던 공의 힘을 대부분 죽이고 달리는 방향으로 살짝 밀어 둔다.
+        const d = best.drib || (best.drib = { active: false, vx: 0, vy: 0, next: 0 });
+        if (best.moving > 1.6) {
+          d.active = true;
+          d.vx = best.vx + (b.vx - best.vx) * 0.12 + Math.cos(best.heading) * 1.4;
+          d.vy = best.vy + (b.vy - best.vy) * 0.12 + Math.sin(best.heading) * 1.4;
+          d.next = game.time + 0.25;
+        }
+        best.tapT = TAP_TIME;
         b.passFrom = null;
       }
     }

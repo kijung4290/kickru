@@ -1239,6 +1239,29 @@
       s.model.updateMatrixWorld(true);
 
       const wLeg = fig.wLeg || 0, wArm = fig.wArm || 0, wSpine = fig.wSpine || 0;
+      // 드리블 터치: 모션 캡처 달리기 위에 주발 허벅지를 앞으로 조금 더 내밀고 정강이를 펴 공을 툭 민다.
+      const tapW = fig.tapW || 0;
+      if (tapW > 0.01 && wLeg < 0.3) {
+        const sgn = p.foot || -1;
+        const upB = s.bones.upLeg[sgn], low = s.bones.lowLeg[sgn], foot = s.bones.foot[sgn];
+        const fwd = _w[3].set(Math.cos(p.heading), 0, -Math.sin(p.heading));
+        const kneeP = low.getWorldPosition(_w[0]), hipP = upB.getWorldPosition(_w[1]);
+        const shinOld = foot.getWorldPosition(_w[4]).sub(kneeP);
+        const thigh = _w[2].subVectors(kneeP, hipP).normalize().addScaledVector(fwd, 0.6 * tapW);
+        aimBone(upB, thigh, 1);
+        low.getWorldPosition(_w[0]);
+        const thighNew = _w[2].subVectors(_w[0], upB.getWorldPosition(_w[1])).normalize();
+        const shin = _w[5].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1)); // 뼈 +Y = 무릎→발목
+        shin.lerp(thighNew, 0.55 * tapW).addScaledVector(fwd, 0.25 * tapW);
+        aimBone(low, shin, 1);
+        const shinNew = _w[6].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1));
+        const tip = low.getWorldPosition(_w[7]).addScaledVector(shinNew, s.shinLen[sgn]);
+        foot.position.copy(foot.parent.worldToLocal(tip));
+        _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
+        foot.parent.getWorldQuaternion(_q1).invert().multiply(_q2);
+        foot.quaternion.copy(_q1);
+        foot.updateMatrixWorld(true);
+      }
       if (wLeg + wArm + wSpine <= 0.001) return;
       // 몸통: 기본 인형 몸 관절의 위 방향과 높이를 따른다 (웅크리기·슬라이딩·다이빙).
       if (wSpine > 0 || wLeg > 0) {
@@ -1351,6 +1374,9 @@
         // 준비 동작: 사용자가 슛을 모으는 중이거나 AI가 차기 직전
         const windingUp = Math.max(game.charging && p === game.controlled ? game.charge : 0, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
         const tackling = p.tackle > 0 && !slide ? sampleKeys(POKE, 1 - p.tackle / 0.38, false) : null;
+        // 드리블 터치(툭): 0.22초 동안 솟았다 내려오는 곡선. 다른 큰 동작 중에는 쓰지 않는다.
+        const tap = p.tapT > 0 && !p.kickAnim && !slide && !tackling ? Math.sin(Math.PI * (1 - p.tapT / 0.22)) : 0;
+        fig.tapW = tap;
         if (tackling) {
           root.position.x += Math.cos(p.heading) * tackling[7];
           root.position.z -= Math.sin(p.heading) * tackling[7];
@@ -1446,6 +1472,7 @@
           if (kickLeg && kickPose) hipZ -= sign * kickPose[6]; // 인사이드 패스는 발을 바깥으로, 크로스는 안쪽으로 감는다.
           if (kickLeg && tackling) hipZ += sign * tackling[5];
           if (sliding && !kickLeg) hipZ += sign * 0.55 * slide; // 뒷다리 무릎이 옆으로 눕는다
+          if (tap > 0 && kickLeg) { hipX -= 0.42 * tap; kneeX = kneeX * (1 - 0.55 * tap) + 0.12 * tap; hipZ -= sign * 0.16 * tap; }
           if (kickLeg) {
             // 플립플랩(바깥→안), 레인보우(뒤꿈치로 차올림), 크루이프(디딤발 뒤로 끌기), 공 띄우기(발등으로 툭)
             hipZ += sign * elastico * 0.6;
