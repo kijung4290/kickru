@@ -749,6 +749,19 @@
       aimMark.scale.setScalar(pulse * (2.0 - a.power * 0.5));
       aimMat.color.setHex(a.power >= 0.85 ? 0xff4d4d : a.power >= 0.6 ? 0xffd34d : 0xffffff);
     }
+    const cardMat = own(new T.MeshBasicMaterial({ color: 0xfacc15, depthTest: false, side: T.DoubleSide }));
+    const cardMesh = new T.Mesh(own(new T.PlaneGeometry(0.26, 0.36)), cardMat);
+    cardMesh.renderOrder = 21;
+    cardMesh.visible = false;
+    scene.add(cardMesh);
+    function updateCard() {
+      const who = [...game.players, ...(game.sentOff || [])].find((q) => q.cardShow && game.time < q.cardShow.until);
+      cardMesh.visible = !!who; // 퇴장 선수는 빠진 자리에 빨간 카드가 잠깐 남는다
+      if (!cardMesh.visible) return;
+      cardMat.color.setHex(who.cardShow.kind === "yellow" ? 0xfacc15 : 0xdc2626);
+      cardMesh.position.set(who.x, 2.35 + Math.sin(game.time * 5) * 0.04, -who.y);
+      cardMesh.quaternion.copy(camera.quaternion);
+    }
     const trailTint = { power: 0xffb36b, finesse: 0x7dd3fc, trivela: 0x67e8f9, shot: 0xffffff, chip: 0xfde68a };
     function updateTrail(b) {
       const speed = Math.hypot(b.vx, b.vy);
@@ -1445,6 +1458,7 @@
       const animDt = frozen ? 0 : elapsed * (game.speed || 1) * (game.state === "replay" ? 0.55 : 1);
       for (const fig of figures) {
         const { p, root, body, neck, limbs } = fig;
+        if (p.sentOff) { root.visible = false; if (fig.sk) fig.sk.model.visible = false; continue; }
         // 점프: 0.6초 동안 jumpTop 높이까지 뛰었다 내려온다.
         const jp = p.jump > 0 ? Math.sin(Math.PI * (1 - p.jump / 0.6)) : 0;
         root.position.set(p.x, jp * (p.jumpTop || 0.4), -p.y);
@@ -1544,6 +1558,8 @@
         // 엉덩이와 어깨가 반대로 비틀린다.
         body.rotation.y = Math.sin(phase) * 0.1 * gait;
         body.rotation.x += hd * 0.28 - ch * 0.45 - bc * 2.3 + fallen * 1.35 - kneeSlide * 0.4 - fig.shield * 0.1;
+        const duel = Math.min(1, (p.duelT || 0) / 0.2);
+        body.rotation.z += (p.duelSide || 0) * 0.24 * duel;
         body.position.y += -fallen * 0.6 - kneeSlide * 0.42;
         // 발리: 차는 발 반대쪽으로 몸을 기울인다.
         if (p.kickHigh > 0 && kicking) body.rotation.z += (p.foot || -1) * 0.4 * strike * Math.min(1, p.kickHigh);
@@ -1640,6 +1656,7 @@
             if (kickLeg) { armX -= sliding[6] * 1.05; armZ += sign * 0.7 * sliding[6]; elbowX = elbowX * 0.4 - 0.55 * sliding[6]; } // 앞으로 들어 균형
             else { armX += sliding[6] * 1.35; armZ += sign * 0.45 * sliding[6]; elbowX *= 0.2; } // 뒤쪽 땅을 짚는다
           }
+          if (p.role === "AR" && game.time < (p.flagUntil || 0) && sign === -1) { armX -= 2.8; elbowX *= 0.2; } // 오프사이드 깃발
           // 다이빙: 두 팔을 머리 위로 뻗는다.
           armZ += sign * dive * 2.55;
           elbowX *= 1 - dive;
@@ -1679,14 +1696,14 @@
         const slideO = mc.slideL ? 0 : slide, fallO = mc.knock ? 0 : fallen, jumpO = mc.jump ? 0 : jp;
         const cheerO = cheerClip && mc.dance ? 0 : fig.cheer;
         fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slideO, dive, jumpO, fallO, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
-        fig.wArm = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8));
-        fig.wSpine = Math.min(1, Math.max(slideO, dive, fallO, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch));
+        fig.wArm = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8, game.time < (p.flagUntil || 0) ? 1 : 0));
+        fig.wSpine = Math.min(1, Math.max(slideO, dive, fallO, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch, Math.min(1, (p.duelT || 0) / 0.2) * 0.7));
         root.updateMatrixWorld(true);
         if (fig.sk) driveSkinned(fig, animDt);
       }
       const realOn = game.useSkinned !== false;
       for(const {batch,entries} of batches){
-        entries.forEach(({node,owner},i)=>batch.setMatrixAt(i, realOn && owner?.__skinned ? zeroMatrix : node.matrixWorld));
+        entries.forEach(({node,owner},i)=>batch.setMatrixAt(i, (realOn && owner?.__skinned) || owner?.sentOff ? zeroMatrix : node.matrixWorld));
         batch.instanceMatrix.needsUpdate=true;
       }
       const deltaX = b.x - ball.position.x, deltaZ = -b.y - ball.position.z;
@@ -1743,6 +1760,7 @@
       updateTrail(b);
       updateKickFx();
       updateAimMark();
+      updateCard();
       rippleNets();
       aimCamera(elapsed, first);
       renderer.render(scene,camera);
