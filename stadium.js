@@ -720,10 +720,29 @@
     aimMark.children.forEach((m) => { m.renderOrder = 20; });
     aimMark.visible = false;
     scene.add(aimMark);
+    // 슛을 모으는 동안 골문을 3 × 3 칸으로 나눠 보여 주고, 고른 칸을 밝힌다.
+    const zoneGrid = new T.Group();
+    const gridMat = own(new T.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, side: T.DoubleSide }));
+    const cellMat = own(new T.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0.38, depthTest: false, depthWrite: false, side: T.DoubleSide }));
+    const GW = 7.32, GH = 2.44;
+    for (const y of [-GW / 6, GW / 6]) { const v = new T.Mesh(own(new T.PlaneGeometry(0.07, GH)), gridMat); v.position.set(y, GH / 2, 0); zoneGrid.add(v); }
+    for (const z of [GH / 3, GH * 2 / 3]) { const h = new T.Mesh(own(new T.PlaneGeometry(GW, 0.07)), gridMat); h.position.set(0, z, 0); zoneGrid.add(h); }
+    const cell = new T.Mesh(own(new T.PlaneGeometry(GW / 3, GH / 3)), cellMat);
+    zoneGrid.add(cell);
+    zoneGrid.children.forEach((m) => { m.renderOrder = 19; });
+    zoneGrid.visible = false;
+    scene.add(zoneGrid);
     function updateAimMark() {
       const a = game.shotAim;
-      aimMark.visible = !!a;
+      aimMark.visible = zoneGrid.visible = !!a;
       if (!a) return;
+      // 격자는 골문 면(골라인)에 세운다. 골문 너비 방향 = 경기장 y(-z), 높이 = y
+      zoneGrid.position.set(a.x, 0, 0);
+      zoneGrid.rotation.set(0, Math.PI / 2, 0);
+      // 회전 뒤 격자의 로컬 x는 세계 -z(= 경기장 +y)를 향한다 → 칸 위치 y는 경기장 y와 같다.
+      const row = a.vz < 0 ? 0 : a.vz > 0 ? 2 : (a.z > GH * 2 / 3 ? 2 : a.z > GH / 3 ? 1 : 0);
+      cell.position.set((a.hz || 0) * GW / 3, GH / 6 + row * GH / 3, 0);
+      cellMat.color.setHex(a.power >= 0.85 ? 0xff4d4d : 0xffd34d);
       aimMark.position.set(a.x, a.z, -a.y);
       aimMark.rotation.set(0, Math.PI / 2, 0);
       const pulse = 1 + Math.sin(game.time * 12) * 0.06;
@@ -782,6 +801,7 @@
     const rollAxis = new T.Vector3(), rollRotation = new T.Quaternion();
     const projected = new T.Vector3();
     let viewW = 1, viewH = 1;
+    const _aimTmp = new T.Vector3();
     const maxRatio = Math.min(window.devicePixelRatio || 1, 1.65);
     const perf = { ratio: maxRatio, last: 0, sum: 0, n: 0 };
     function adaptQuality() {
@@ -848,6 +868,7 @@
         desiredTarget.set(cx, 0.8, -cy);
         desiredEye.set(cx*.93, (close ? 9.5 : 16.5)*narrow*lift, -cy + (close ? 18.5 : 30)*narrow);
       }
+      if (game.shotAim && (view === "close" || view === "wide")) desiredTarget.lerp(_aimTmp.set(game.shotAim.x, 1, -game.shotAim.y), 0.3); // 슛 조준 중: 골문 쪽으로
       const k = first ? 1 : 1 - Math.exp(-5*elapsed);
       target.lerp(desiredTarget, k);
       eye.lerp(desiredEye, first ? 1 : 1 - Math.exp(-4*elapsed));
@@ -944,6 +965,16 @@
     const _q1 = new T.Quaternion(), _q2 = new T.Quaternion(), _q3 = new T.Quaternion();
     const UP = new T.Vector3(0, 1, 0);
     const _w = Array.from({ length: 8 }, () => new T.Vector3()); // driveSkinned 임시 벡터
+    const _tapL = new T.Vector3(), _tapD = new T.Vector3(), _tapQ = new T.Quaternion(), _tapQ2 = new T.Quaternion();
+    // 드리블 터치 종류별 자세 (모션 캡처 위에 더함): f 허벅지 앞으로, a 몸 안쪽으로(음수 = 바깥), s 정강이 펴기, yaw 발끝 바깥으로, pitch 발끝 들기
+    const TAP_POSE = {
+      push:    { f: 0.6,  a: 0,    s: 0.55, yaw: 0,    pitch: 0 },
+      knock:   { f: 0.8,  a: 0,    s: 0.6,  yaw: 0,    pitch: -0.2 },
+      close:   { f: 0.4,  a: 0.25, s: 0.4,  yaw: 0.7,  pitch: 0 },
+      inside:  { f: 0.45, a: 0.55, s: 0.45, yaw: 0.9,  pitch: 0 },
+      outside: { f: 0.45, a: -0.4, s: 0.45, yaw: -0.6, pitch: 0 },
+      sole:    { f: 1.35, a: 0,    s: 0,    yaw: 0,    pitch: 0.9,  sole: true },
+    };
     let disposed = false;
     function loadSkinned() {
       if (!T.GLTFLoader || !T.SkeletonUtils) return;
@@ -1313,22 +1344,30 @@
       // 드리블 터치: 모션 캡처 달리기 위에 주발 허벅지를 앞으로 조금 더 내밀고 정강이를 펴 공을 툭 민다.
       const tapW = fig.tapW || 0;
       if (tapW > 0.01 && wLeg < 0.3) {
-        const sgn = p.foot || -1;
+        const sgn = p.tapFoot || p.foot || -1;
+        const pose = TAP_POSE[p.tapType] || TAP_POSE.push;
         const upB = s.bones.upLeg[sgn], low = s.bones.lowLeg[sgn], foot = s.bones.foot[sgn];
         const fwd = _w[3].set(Math.cos(p.heading), 0, -Math.sin(p.heading));
+        const left = _tapL.set(-Math.sin(p.heading), 0, -Math.cos(p.heading)); // 몸 왼쪽 (세계)
         const kneeP = low.getWorldPosition(_w[0]), hipP = upB.getWorldPosition(_w[1]);
         const shinOld = foot.getWorldPosition(_w[4]).sub(kneeP);
-        const thigh = _w[2].subVectors(kneeP, hipP).normalize().addScaledVector(fwd, 0.6 * tapW);
+        // 허벅지: 앞으로 내밀고, 인사이드는 몸 안쪽(반대 발 쪽)으로, 아웃사이드는 바깥으로
+        const thigh = _w[2].subVectors(kneeP, hipP).normalize().addScaledVector(fwd, pose.f * tapW).addScaledVector(left, -sgn * pose.a * tapW);
         aimBone(upB, thigh, 1);
         low.getWorldPosition(_w[0]);
         const thighNew = _w[2].subVectors(_w[0], upB.getWorldPosition(_w[1])).normalize();
         const shin = _w[5].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1)); // 뼈 +Y = 무릎→발목
-        shin.lerp(thighNew, 0.55 * tapW).addScaledVector(fwd, 0.25 * tapW);
+        if (pose.sole) shin.lerp(_w[6].copy(fwd).multiplyScalar(0.65).add(_tapD.set(0, -0.75, 0)).normalize(), tapW); // 발바닥을 공 위에
+        else shin.lerp(thighNew, pose.s * tapW).addScaledVector(fwd, 0.25 * tapW);
         aimBone(low, shin, 1);
         const shinNew = _w[6].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1));
         const tip = low.getWorldPosition(_w[7]).addScaledVector(shinNew, s.shinLen[sgn]);
         foot.position.copy(foot.parent.worldToLocal(tip));
         _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
+        // 발 돌리기: 인사이드는 발끝을 바깥으로(발 안쪽이 공을 향함), 아웃사이드는 안으로, 발바닥은 발끝을 든다
+        _tapQ.setFromAxisAngle(UP, sgn * pose.yaw * tapW);
+        _tapQ2.setFromAxisAngle(left, -pose.pitch * tapW);
+        _q2.premultiply(_tapQ2).premultiply(_tapQ);
         foot.parent.getWorldQuaternion(_q1).invert().multiply(_q2);
         foot.quaternion.copy(_q1);
         foot.updateMatrixWorld(true);
@@ -1446,7 +1485,7 @@
         const windingUp = Math.max(game.charging && p === game.controlled ? game.charge : 0, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
         const tackling = p.tackle > 0 && !slide ? sampleKeys(POKE, 1 - p.tackle / 0.38, false) : null;
         // 드리블 터치(툭): 0.22초 동안 솟았다 내려오는 곡선. 다른 큰 동작 중에는 쓰지 않는다.
-        const tap = p.tapT > 0 && !p.kickAnim && !slide && !tackling ? Math.sin(Math.PI * (1 - p.tapT / 0.22)) : 0;
+        const tap = p.tapT > 0 && !p.kickAnim && !slide && !tackling ? Math.sin(Math.PI * (1 - p.tapT / (p.tapDur || 0.22))) : 0;
         fig.tapW = tap;
         if (tackling) {
           root.position.x += Math.cos(p.heading) * tackling[7];
@@ -1543,7 +1582,15 @@
           if (kickLeg && kickPose) hipZ -= sign * kickPose[6]; // 인사이드 패스는 발을 바깥으로, 크로스는 안쪽으로 감는다.
           if (kickLeg && tackling) hipZ += sign * tackling[5];
           if (sliding && !kickLeg) hipZ += sign * 0.55 * slide; // 뒷다리 무릎이 옆으로 눕는다
-          if (tap > 0 && kickLeg) { hipX -= 0.42 * tap; kneeX = kneeX * (1 - 0.55 * tap) + 0.12 * tap; hipZ -= sign * 0.16 * tap; }
+          if (tap > 0 && sign === (p.tapFoot || p.foot || -1)) {
+            // 터치 종류별 다리: 발바닥 세우기는 다리를 들어 무릎을 굽히고, 인사이드는 몸 안쪽으로, 아웃사이드는 바깥으로 감는다.
+            const tt = p.tapType || "push";
+            if (tt === "sole") { hipX -= 0.75 * tap; kneeX = kneeX * (1 - tap) + 0.95 * tap; }
+            else if (tt === "inside") { hipX -= 0.32 * tap; kneeX = kneeX * (1 - 0.5 * tap) + 0.2 * tap; hipZ -= sign * 0.38 * tap; }
+            else if (tt === "outside") { hipX -= 0.32 * tap; kneeX = kneeX * (1 - 0.5 * tap) + 0.2 * tap; hipZ += sign * 0.3 * tap; }
+            else if (tt === "close") { hipX -= 0.3 * tap; kneeX = kneeX * (1 - 0.4 * tap) + 0.25 * tap; hipZ -= sign * 0.2 * tap; }
+            else { hipX -= (tt === "knock" ? 0.55 : 0.42) * tap; kneeX = kneeX * (1 - 0.55 * tap) + 0.12 * tap; }
+          }
           if (kickLeg) {
             // 플립플랩(바깥→안), 레인보우(뒤꿈치로 차올림), 크루이프(디딤발 뒤로 끌기), 공 띄우기(발등으로 툭)
             hipZ += sign * elastico * 0.6;

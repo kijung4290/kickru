@@ -32,7 +32,7 @@
         <b>개인기 X</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · E+X+옆 마르세유 턴<br>
         공이 나에게 오는 중에 S·W·A·D를 미리 누르면 받자마자 원터치 패스·슛<br>
         Q+X +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 D 발리/헤딩/오버헤드킥<br>
-        Q 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향은 방향키 (골문 위 조준 표시)<br>
+        Q 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향: 위·아래 = 왼쪽·오른쪽, 골문 쪽 = 낮게, 뒤로 = 높게 (골문 9구역 표시)<br>
         <b>수비</b> S 선수 변경 · D 태클 (길게 = 압박) · A 슬라이딩 · Q 협력 수비
       `,
     },
@@ -51,7 +51,7 @@
         <b>개인기 H</b> +앞 치고 달리기 · +옆 헛다리 · +뒤 드래그백 · Shift+H+옆 마르세유 턴<br>
         공이 나에게 오는 중에 J·L·I·K를 미리 누르면 받자마자 원터치 패스·슛<br>
         O+H +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 K 발리/헤딩/오버헤드킥<br>
-        O 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향은 방향키 (골문 위 조준 표시)<br>
+        O 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향: 위·아래 = 왼쪽·오른쪽, 골문 쪽 = 낮게, 뒤로 = 높게 (골문 9구역 표시)<br>
         <b>수비</b> J 선수 변경 · K 태클 (길게 = 압박) · I 슬라이딩 · O 협력 수비
       `,
     },
@@ -1039,6 +1039,8 @@
   // 드리블: 굴러가는 공이 잔디에 느려지는 정도(m/s²)와 툭 치는 동작 시간(초)
   const DRIBBLE_DECEL = 5;
   const TAP_TIME = 0.22;
+  // 터치 종류별 동작 시간: 양발 툭툭(close) · 밀기(push) · 질주 중 길게(knock) · 인사이드/아웃사이드 컷 · 발바닥 세우기(sole)
+  const TAP_TIMES = { close: 0.18, push: 0.22, knock: 0.24, inside: 0.26, outside: 0.26, sole: 0.3 };
   const KICK_DURATION = { shot: 0.55, power: 0.62, finesse: 0.55, trivela: 0.55, chip: 0.5, lob: 0.5, cross: 0.5, pass: 0.36, touch: 0.25 };
 
   function kickBall(p, dx, dy, speed, lift, spin = 0, force = 0.5, kind = "pass") {
@@ -1469,6 +1471,18 @@
     if (Math.abs(aim) > 0.2) return clamp(aim * 3.05, -3.1, 3.1);
     return clamp(-Math.sign(p.y || 1) * 1.5 + p.y * 0.04, -3.1, 3.1);
   }
+  // 사용자 슛 구역: 방향키 위·아래(화면) = 왼쪽·가운데·오른쪽, 골문 쪽으로 밀기 = 낮게, 뒤로 당기기 = 높게(구석 위).
+  // 방향을 안 누르면 먼 쪽 골대 · 중간 높이.
+  function shotZone(p, input) {
+    const dir = dirOf(p.team);
+    const has = Math.hypot(input.x, input.y) > 0.3;
+    const lat = input.y, fwd = input.x * dir;
+    const hz = has ? (Math.abs(lat) > 0.35 ? Math.sign(lat) : 0) : Math.sign(shotAimY(p, 0));
+    const vz = has ? (fwd > 0.35 ? -1 : fwd < -0.35 ? 1 : 0) : 0;
+    return { hz, vz, y: has ? hz * 2.45 : shotAimY(p, 0) };
+  }
+  // 구역 높이(골라인에서): 낮게 = 땅볼에 가깝게, 높게 = 크로스바 아래 구석, 중간 = 세기에 따라
+  const zoneHeight = (vz, power) => (vz < 0 ? 0.3 + power * 0.15 : vz > 0 ? 1.95 + (power - 0.5) * 0.3 : 0.55 + power * 0.9);
   // 골라인에서의 높이 (조준 표시용, 흔들림 제외)
   function shotAimZ(power, curved, chip, powerShot) {
     if (chip) return 2.1;
@@ -1484,7 +1498,8 @@
     const goalDist = Math.hypot(goalX - p.x, p.y);
     // 정확도: 능력치가 낮고, 멀고, 세게 찰수록 노린 곳에서 벗어난다 (골대 밖으로 나갈 수도 있다). 파워 슛은 더 흔들린다.
     const shaky = (1.25 - p.ovr / 100) * (0.6 + goalDist / 30) * (powerShot ? 1.35 : 1);
-    const aimY = shotAimY(p, aim) + rand(-1, 1) * shaky * (0.6 + power * 0.9);
+    const zone = p === game.controlled && aimOverride == null ? shotZone(p, readMoveInput()) : null;
+    const aimY = (zone ? zone.y : shotAimY(p, aim)) + rand(-1, 1) * shaky * (0.6 + power * 0.9);
     const dx = goalX - p.x;
     const dy = aimY - p.y;
     if (chip) {
@@ -1504,7 +1519,7 @@
       const rightFoot = p.foot !== 1;
       const shotKind = curved ? (bendLeft === rightFoot ? "finesse" : "trivela") : powerShot ? "power" : "shot";
       // 골라인에서의 높이: 약하게 = 낮게 깔리는 슛, 세게 = 높게 뜨는 슛.
-      let height = 0.3 + power * 1.35;
+      let height = zone ? zoneHeight(zone.vz, power) : 0.3 + power * 1.35;
       // 게이지 85%를 넘기면 공이 떠서 크로스바(2.44m)를 넘길 수 있다. 멀고 능력치가 낮을수록 더 뜬다.
       if (power > 0.85) height += (power - 0.85) / 0.15 * rand(0.2, 1.5) * (1.3 - p.ovr / 100) * (0.7 + goalDist / 25);
       if (curved) height = Math.min(height, 1.8) + 0.2;
@@ -2936,18 +2951,34 @@
         const along = rx * forwardX + ry * forwardY, side = -rx * forwardY + ry * forwardX;
         const ballDir = Math.atan2(d.vy, d.vx);
         const offCourse = sp > 1 && Math.abs(angleDiff(ballDir, o.heading)) > 0.55; // 몸을 틀었다 (방향 전환 터치)
-        if (game.time >= d.next && (along < footSpot + 0.08 || Math.abs(side) > 0.5 || offCourse)) {
-          // 터치: 공을 발 자리로 당겨 맞히고, 달리는 속도보다 조금 빠르게 앞으로 민다.
-          // 세게 달릴수록 멀리(최대 약 1m) 치고, 슛·패스를 모으는 중에는 발 가까이 짧게 친다.
+        // 멈추는 중인데 공이 계속 굴러가면 발을 뻗어 발바닥으로 세운다.
+        const brakeStop = o.moving < 2.6 && sp - o.moving > 1.2 && along < 1.5 && along > 0;
+        if (game.time >= d.next && (along < footSpot + 0.08 || Math.abs(side) > 0.5 || offCourse || brakeStop)) {
+          // 터치 종류를 고른다:
+          //  멈추는 중(공이 선수보다 빠름) → 발바닥으로 세우기 / 몸을 틀었다 → 인사이드·아웃사이드 컷
+          //  천천히 → 양발로 번갈아 툭툭 / 달리며 → 발등으로 밀기 / 질주 → 길게 치고 달리기
           const charging = o === game.controlled && (game.charging || game.passCharge);
-          const lead = charging ? 0.12 : 0.18 + run * 0.42 + (o.moving > 6.8 ? 0.32 : 0);
+          const strong = o.foot || -1;
+          const turning = offCourse || Math.abs(side) > 0.5;
+          const braking = brakeStop && !offCourse;
+          let type, foot = strong;
+          if (braking) type = "sole";
+          else if (turning) {
+            const turnLeft = angleDiff(o.heading, ballDir) > 0; // 공이 가던 쪽보다 왼쪽으로 몸을 틀었다
+            type = turnLeft === (strong === -1) ? "inside" : "outside"; // 오른발 인사이드는 공을 왼쪽으로 보낸다
+          } else if (o.moving < 3.6) { type = "close"; d.alt = !d.alt; if (d.alt) foot = -strong; }
+          else type = o.moving > 6.8 ? "knock" : "push";
+          const lead = charging ? 0.12
+            : type === "close" ? 0.1 + run * 0.25 : type === "push" ? 0.2 + run * 0.42 : type === "knock" ? 0.45 + run * 0.42
+            : type === "sole" ? 0 : 0.22 + run * 0.35;
           const extra = Math.sqrt(2 * DRIBBLE_DECEL * lead);
-          b.x = lerp(b.x, spotX, 0.65);
-          b.y = lerp(b.y, spotY, 0.65);
-          d.vx = o.vx * 0.96 + forwardX * extra;
-          d.vy = o.vy * 0.96 + forwardY * extra;
-          d.next = game.time + 0.2;
-          o.tapT = TAP_TIME; // 화면: 주발로 툭 치는 동작
+          const latF = foot * 0.09; // 치는 발 쪽
+          b.x = lerp(b.x, o.x + forwardX * footSpot - forwardY * latF, 0.65);
+          b.y = lerp(b.y, o.y + forwardY * footSpot + forwardX * latF, 0.65);
+          if (type === "sole") { d.vx = o.vx * 0.85; d.vy = o.vy * 0.85; }
+          else { d.vx = o.vx * 0.96 + forwardX * extra; d.vy = o.vy * 0.96 + forwardY * extra; }
+          d.next = game.time + (type === "close" ? 0.16 : 0.2);
+          o.tapType = type; o.tapFoot = foot; o.tapDur = TAP_TIMES[type]; o.tapT = o.tapDur; // 화면: 종류별 터치 동작
         }
         // 선수가 갑자기 서서 공이 멀어졌는데 공도 거의 멈췄으면 발로 끌어온다.
         if (o.moving < 1.6 && Math.hypot(d.vx, d.vy) < 0.4) { d.vx = d.vy = 0; }
@@ -3128,7 +3159,7 @@
           d.vy = best.vy + (b.vy - best.vy) * 0.12 + Math.sin(best.heading) * 1.4;
           d.next = game.time + 0.25;
         }
-        best.tapT = TAP_TIME;
+        best.tapType = "close"; best.tapFoot = best.foot || -1; best.tapDur = TAP_TIME; best.tapT = TAP_TIME; // 첫 터치
         b.passFrom = null;
       }
     }
@@ -3175,7 +3206,11 @@
     const cp = game.controlled;
     if (game.charging && cp && (game.ball.owner === cp || game.ball.passTarget?.player === cp)) {
       const fin = held("finesse"), mod = held("mod");
-      game.shotAim = { x: dirOf(cp.team) * HALF_L, y: shotAimY(cp, readMoveInput().y), z: shotAimZ(game.charge, fin && !mod, mod && !fin, fin && mod), power: game.charge };
+      const zone = shotZone(cp, readMoveInput());
+      const chip = mod && !fin;
+      let z = chip ? 2.1 : zoneHeight(zone.vz, game.charge);
+      if (fin && !mod) z = Math.min(z, 1.8) + 0.2;
+      game.shotAim = { x: dirOf(cp.team) * HALF_L, y: zone.y, z: Math.min(2.3, z), power: game.charge, hz: zone.hz, vz: zone.vz };
     } else game.shotAim = null;
     // 미리 입력 취소: 시간 초과, 다른 선수가 공을 잡음, 공이 더 이상 나에게 오지 않음
     const comingToMe = (b) => b.owner === game.controlled || (!b.owner && b.passTarget?.player === game.controlled);
