@@ -1303,15 +1303,19 @@
       A.back.setEffectiveWeight((runW * backShare + walkW * backShare * 0.7) * keep);
       A.left.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side > 0 ? 1 : 0) * keep);
       A.right.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side < 0 ? 1 : 0) * keep);
-      // 앞으로 걷기·조깅·질주는 실제 속도로 한 걸음 주기를 돌린다 (한 주기에 나아가는 거리: 1.6 / 3.4 / 5.0m) → 발이 미끄러지지 않는다.
-      const wSum = walkW + runW + 1e-6;
-      const cycleLen = (walkW * 1.6 + runW * (3.4 + 1.6 * sprintMix)) / wSum;
+      // 앞으로 걷기·조깅·질주는 실제 속도로 한 걸음 주기를 돌린다 → 땅에 닿은 발이 미끄러지지 않는다.
+      // 한 주기에 나아가는 거리(모션 캡처 클립의 발 움직임으로 잰 값): 걷기 1.45m · 조깅 4.0m · 질주 5.2m
+      // (서 있을 때 가중치가 0이어도 0으로 나누지 않도록 걷기 값을 기본으로 둔다)
+      const wSum = walkW + runW;
+      const cycleLen = wSum > 1e-3 ? (walkW * 1.45 + runW * (4.0 + 1.2 * sprintMix)) / wSum : 1.45;
       s.phase = (s.phase + dt * Math.max(speed, 0.4) / cycleLen) % 1;
+      if (!Number.isFinite(s.phase)) s.phase = 0;
       for (const k of ["walk", "run", "sprint"]) {
         const a = A[k], d = a.getClip().duration;
         a.time = (((s.phase + a.userData.offset) % 1) + 1) % 1 * d;
       }
-      const runScale = Math.min(1.6, Math.max(0.65, speed / 6.2));
+      // 뒷걸음·옆걸음 클립은 원래 약 2.8m/s로 움직이는 동작이라 실제 속도에 맞춰 재생 속도를 정한다 (발 미끄러짐 방지).
+      const runScale = Math.min(2.6, Math.max(0.5, speed / 2.8));
       A.back.timeScale = A.left.timeScale = A.right.timeScale = runScale;
       // 특수 동작: 진행도에 맞춰 시간을 정한다
       const setSpecial = (a, w, t) => { if (!a) return; a.setEffectiveWeight(w); if (w > 0) a.time = Math.min(a.getClip().duration - 1e-3, Math.max(0, t)); };
