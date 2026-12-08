@@ -910,6 +910,7 @@
     const _q1 = new T.Quaternion(), _q2 = new T.Quaternion(), _q3 = new T.Quaternion();
     const UP = new T.Vector3(0, 1, 0);
     const _w = Array.from({ length: 8 }, () => new T.Vector3()); // driveSkinned 임시 벡터
+    const _aU = new T.Vector3(), _aL = new T.Vector3(), _aN = new T.Vector3(), _aF = new T.Vector3(), _aS = new T.Vector3(); // 팔 흔들기 임시 벡터
     const _tapL = new T.Vector3(), _tapD = new T.Vector3(), _tapT = new T.Vector3(), _tapQ = new T.Quaternion(), _tapQ2 = new T.Quaternion();
     // 드리블 터치 종류별 자세 (모션 캡처 위에 더함): f 허벅지 앞으로, a 몸 안쪽으로(음수 = 바깥), s 정강이 펴기, yaw 발끝 바깥으로, pitch 발끝 들기
     const TAP_POSE = {
@@ -1136,7 +1137,7 @@
           upLeg: { 1: bone("UpperLeg.L"), [-1]: bone("UpperLeg.R") }, lowLeg: { 1: bone("LowerLeg.L"), [-1]: bone("LowerLeg.R") },
           foot: { 1: bone("Foot.L"), [-1]: bone("Foot.R") },
           upArm: { 1: bone("UpperArm.L"), [-1]: bone("UpperArm.R") }, lowArm: { 1: bone("LowerArm.L"), [-1]: bone("LowerArm.R") },
-          wrist: { [-1]: bone("Wrist.R") },
+          wrist: { 1: bone("Wrist.L"), [-1]: bone("Wrist.R") },
         };
         bones.head.scale.setScalar(0.88);
         // 양말: 정강이 뼈를 따라 무릎 아래부터 발목까지
@@ -1192,7 +1193,7 @@
         commits.push(() => {
           scene.add(model);
           // 덧입히는 뼈의 클립 자세를 저장해 둔다 (driveSkinned 참고)
-          const posed = [bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k]])]
+          const posed = [bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k], bones.wrist[k]]).filter(Boolean)]
             .filter(Boolean).map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone() }));
           fig.sk = { model, mixer, actions, special, bones, shinLen, posed, phase: 0 };
           p.__skinned = true;
@@ -1292,6 +1293,42 @@
       s.model.updateMatrixWorld(true);
 
       const wLeg = fig.wLeg || 0, wArm = fig.wArm || 0, wSpine = fig.wSpine || 0;
+      // ── 팔 흔들기 ──
+      // 모션 캡처 팔은 이 모형에 옮겨 붙이면 팔꿈치가 옆으로 벌어지고 손이 배 앞에 머물러 어색하다.
+      // 그래서 걸음 박자(s.phase: 0이면 왼발, 0.5면 오른발이 앞)에 맞춰 팔을 직접 흔든다:
+      //  같은 쪽 다리와 반대로 앞뒤로(왼발이 앞이면 오른팔이 앞), 빠를수록 크게 흔들고 팔꿈치를 더 굽힌다 (서기 12° → 조깅 85° → 질주 90°).
+      //  팔꿈치는 몸 가까이, 달릴 때 손은 몸 앞 가운데 쪽으로 살짝 모인다. 특수 동작(킥·태클·세리머니·골키퍼 등)은 기본 인형 팔(wArm)이 덮는다.
+      const wProc = 1 - Math.min(1, wArm);
+      if (wProc > 0.01 && s.bones.upArm[1] && s.bones.lowArm[1]) {
+        const sp = p.moving || 0;
+        const run = Math.min(1, Math.max(0, (sp - 1.6) / 3.4)), spr = Math.min(1, Math.max(0, (sp - 5.8) / 2.4));
+        const walkAmp = 0.12 + 0.26 * Math.min(1, sp / 1.8);
+        let amp = sp < 0.25 ? 0.03 : walkAmp * (1 - run) + run * (0.7 + 0.3 * spr);
+        amp *= 1 - 0.7 * Math.min(1, p.backward || 0); // 뒷걸음은 팔을 덜 흔든다
+        const bend = 0.22 + run * 0.83 + spr * 0.25 + (fig.rcv || 0) * 0.25; // 팔꿈치: 서기 12° · 조깅 60° · 질주 75°
+        const abd = 0.12 + (game.ball.owner === p ? 0.06 : 0) + (p.jockey || 0) * 0.45 + (fig.rcv || 0) * 0.18; // 팔을 옆으로 벌리는 정도
+        const cyc = Math.cos(Math.PI * 2 * s.phase);
+        // 팔의 기준은 상체: 달릴 때 몸을 앞으로 숙이면 팔도 같이 기운다.
+        const chest = s.bones.spine[s.bones.spine.length - 1] || s.bones.body;
+        const upB = _aN.copy(UP).applyQuaternion(chest.getWorldQuaternion(_q1));
+        const left = _aS.set(-Math.sin(p.heading), 0, -Math.cos(p.heading));
+        const fwd = _aF.crossVectors(left, upB).normalize(); // 상체 기준 앞 (몸을 숙인 만큼 아래로)
+        const upT = _aU.crossVectors(fwd, left).normalize(); // 상체 위
+        const upX = upT.x, upY = upT.y, upZ = upT.z;
+        for (const sg of [1, -1]) {
+          // 앞으로보다 뒤로 조금 더 흔든다
+          const swing = -sg * cyc, th = amp * swing * (swing < 0 ? 1.15 : 0.9) + 0.05 * run + (fig.rcv || 0) * 0.12 + (sp < 0.25 ? 0.03 * Math.sin(game.time * 1.7 + sg) : 0);
+          const ca = Math.cos(abd), sa = Math.sin(abd);
+          const dUp = _aU.set(-upX * Math.cos(th) * ca, -upY * Math.cos(th) * ca, -upZ * Math.cos(th) * ca).addScaledVector(fwd, Math.sin(th) * ca).addScaledVector(left, sg * sa);
+          const n = _aN.copy(fwd).addScaledVector(dUp, -fwd.dot(dUp)).normalize(); // 위팔에 수직인 앞쪽
+          const b = bend + 0.3 * run * Math.max(0, swing); // 앞으로 흔드는 팔은 더 굽힌다 (손이 가슴 쪽으로)
+          const dLow = _aL.copy(dUp).multiplyScalar(Math.cos(b)).addScaledVector(n, Math.sin(b)).addScaledVector(left, -sg * 0.22 * Math.sin(b) * run);
+          aimBone(s.bones.upArm[sg], dUp, wProc);
+          aimBone(s.bones.lowArm[sg], dLow, wProc);
+          // 손목: 모션 캡처의 꺾인 손목(손이 앞으로 90°)을 그대로 두면 팔이 배 앞으로 나온 것처럼 보인다 → 손을 아래팔과 나란히
+          if (s.bones.wrist[sg]) aimBone(s.bones.wrist[sg], dLow, wProc);
+        }
+      }
       // 드리블 터치: 모션 캡처 달리기 위에 주발 허벅지를 앞으로 조금 더 내밀고 정강이를 펴 공을 툭 민다.
       const tapW = fig.tapW || 0;
       if (tapW > 0.01 && wLeg < 0.3) {

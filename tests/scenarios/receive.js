@@ -13,6 +13,8 @@
   const footPos = () => fig?.sk ? fig.sk.bones.foot[p.tapFoot || -1].getWorldPosition(fv) : null;
   const out = [];
   for (const k of [null, "ArrowLeft", "ArrowUp"]) {
+    // 경기가 진행 중(play)일 때만 시작한다 (시작 직후 킥오프·세트피스 상태면 패스가 받아지지 않을 수 있다)
+    for (let i = 0; i < 300 && g.state !== "play"; i++) await frame();
     for (const o of g.players) if (o !== p && o.role !== "GK") { o.x = o.team === p.team ? -45 : 48; o.y = (o.slotIdx - 5) * 5; o.speed = 0.1; }
     const m = g.players.find((o) => o.team === p.team && o !== p && o.role !== "GK");
     Object.assign(p, { x: 0, y: 0, vx: 0, vy: 0, heading: Math.PI });

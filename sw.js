@@ -1,10 +1,10 @@
-const CACHE_NAME = "kickru-edition-v39";
+const CACHE_NAME = "kickru-edition-v40";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
-      cache.addAll(["./", "./index.html", "./editor.css", "./editor.js", "./manager.css?v=6", "./manager.js?v=7", "./save-manager.js", "./arcade.css?v=9", "./arcade.js?v=31", "./arcade-data.js?v=3", "./stadium.js?v=27", "./stadium-model.js?v=1", "./sound.js?v=1", "./vendor/three/three.min.js", "./vendor/three/BufferGeometryUtils.js", "./vendor/three/GLTFLoader.js", "./vendor/three/SkeletonUtils.js", "./match-crowd.webp", "./manifest.webmanifest"]).catch(() => {})
+      cache.addAll(["./", "./index.html", "./editor.css", "./editor.js", "./manager.css?v=6", "./manager.js?v=7", "./save-manager.js", "./arcade.css?v=9", "./arcade.js?v=31", "./arcade-data.js?v=3", "./stadium.js?v=28", "./stadium-model.js?v=1", "./sound.js?v=1", "./vendor/three/three.min.js", "./vendor/three/BufferGeometryUtils.js", "./vendor/three/GLTFLoader.js", "./vendor/three/SkeletonUtils.js", "./match-crowd.webp", "./manifest.webmanifest"]).catch(() => {})
     )
   );
 });
