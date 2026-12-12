@@ -1,5 +1,4 @@
-/* 실사 선수 모형 준비: GLB를 한 번만 받아 두고(경기마다 복제), 머리·머리카락을 잘게 나눠 다듬고,
-   상의·반바지·얼굴·눈에 무늬를 입힐 UV를 만든다. window.KickruModel 로 쓴다. (화면 그리기는 stadium.js) */
+/* 선수 모델과 동작을 한 번만 불러오고 유니폼·축구화 좌표를 준비한다. */
 (() => {
   "use strict";
   const scriptBase = new URL(".", document.currentScript.src);
@@ -8,7 +7,7 @@
   function loadSkinnedAsset() {
     if (!skinnedAsset) {
       skinnedAsset = new Promise((resolve, reject) =>
-        new window.THREE.GLTFLoader().load(new URL("models/footballer.glb?v=3", scriptBase).href, resolve, undefined, reject));
+        new window.THREE.GLTFLoader().load(new URL("models/footballer.glb?v=4", scriptBase).href, resolve, undefined, reject));
       skinnedAsset.catch(() => { skinnedAsset = null; });
     }
     return skinnedAsset;
@@ -20,31 +19,16 @@
     gltf.userData.kickruPrepared = true;
     const U = window.THREE.BufferGeometryUtils;
     const done = new Map();
-    const headOf = (o) => { for (let n = o.parent; n; n = n.parent) if (/^Head_[ABC]$/.test(n.name)) return n; return null; };
     gltf.scene.traverse((o) => {
       if (!o.isSkinnedMesh) return;
-      if (o.material.name === "Eye") {
-        if (!done.has(o.geometry)) done.set(o.geometry, eyeSurface(o.geometry));
-        o.geometry = done.get(o.geometry);
-        return;
-      }
+      // 인체와 헤어의 원본 UV·노멀·관절 가중치를 유지한다.
+      const name = o.material.name;
+      if (!["LightBrown", "LightBlue", "Red_Dark", "White"].includes(name)) return;
       if (!done.has(o.geometry)) {
-        const name = o.material.name, head = headOf(o);
         let g = o.geometry.clone();
         g.deleteAttribute("normal");
         g = U.mergeVertices(g, 1e-4);
-        // 얼굴과 머리카락은 로우폴리 각이 가장 눈에 띄므로 한 단계 잘게 나눠 둥글게 다듬는다.
-        if ((name === "Skin" && head) || name === "Hair") g = subdivideSmooth(g, name === "Hair" ? 2 : 4);
-        // 유니폼의 각진 어깨, 팔꿈치와 종아리를 다듬되 옷과 피부의 경계는 고정한다.
-        if (name === "LightBrown" || name === "LightBlue" || (name === "Skin" && !head)) g = subdivideSmooth(g, 3);
-        if (name === "Eyebrows") {
-          g = subdivideSmooth(g, 2);
-          const pos = g.attributes.position;
-          for (let i = 0; i < pos.count; i++) {
-            const t = Math.min(1, Math.max(0, (Math.abs(pos.getX(i)) - .02) / .047));
-            pos.setY(i, 1.713 + (pos.getY(i) - 1.709) * (.83 - .47*t) + .004 * Math.sin(t * Math.PI));
-          }
-        }
+        if (name === "LightBrown" || name === "LightBlue") g = subdivideSmooth(g, 3);
         if (name === "Red_Dark") {
           // 양쪽 축구화의 앞뒤 방향과 윗면을 같은 좌표계로 펼친다.
           const { position: pos, uv } = g.attributes;
@@ -54,64 +38,11 @@
           }
         }
         g.computeVertexNormals();
-        if (name === "LightBrown" || name === "LightBlue" || name === "Hair") g = wrapAroundUV(g);
-        if (name === "Skin" && head) {
-          // 얼굴 무늬를 그릴 자리: 정면이 텍스처 가운데(u 0.5). 눈 높이는 같은 머리의 눈 메시로 잰다.
-          g = wrapAroundUV(g, 0.5);
-          let eye = null;
-          head.traverse((m) => { if (m.isMesh && m.material.name === "Eye") eye = m; });
-          g.computeBoundingBox();
-          const y0 = g.boundingBox.min.y, span = g.boundingBox.max.y - y0;
-          let eyeY = y0 + span * 0.55;
-          let eyeX = 0.033, eyeW = 0.026;
-          if (eye) {
-            const eb = eye.geometry.boundingBox || (eye.geometry.computeBoundingBox(), eye.geometry.boundingBox);
-            eyeY = (eb.min.y + eb.max.y) / 2;
-            const half = (eb.max.x - eb.min.x) / 2;
-            eyeW = Math.min(0.03, half * 0.62);
-            eyeX = half - eyeW / 2;
-          }
-          const radius = (g.boundingBox.max.x - g.boundingBox.min.x) / 2;
-          g.userData.face = { head: head.name, eyeV: (eyeY - y0) / span, span, eyeX, eyeW, radius };
-        }
+        if (name === "LightBrown" || name === "LightBlue") g = wrapAroundUV(g);
         done.set(o.geometry, g);
       }
       o.geometry = done.get(o.geometry);
     });
-  }
-  // 기존 머리 뼈에 맞춰 양쪽 눈을 눈꺼풀 곡선을 따르는 볼록한 면으로 만든다.
-  function eyeSurface(source) {
-    const T = window.THREE, g = new T.BufferGeometry();
-    const points = [], uv = [], indices = [], weights = [], faces = [];
-    const { skinIndex, skinWeight } = source.attributes;
-    for (const side of [-1, 1]) {
-      const start = points.length / 3;
-      for (let i = 0; i <= 16; i++) {
-        const u = i / 16, arch = Math.sin(Math.PI * u);
-        for (let j = 0; j <= 4; j++) {
-          const v = j / 4, lid = (v - .5) * (.12 + .88 * arch);
-          points.push(side * (.023 + .035*u), 1.694 + .001*u + .014*lid,
-            .159 - .009*u + .004*arch + .002*lid - .005*lid*lid);
-          uv.push(u, .5 + lid);
-          for (let k=0; k<4; k++) {
-            indices.push(skinIndex.array[k]);
-            weights.push(skinWeight.array[k]);
-          }
-          if (i && j) {
-            const a = start + i*5 + j;
-            if (side > 0) faces.push(a-6,a-1,a, a-6,a,a-5);
-            else faces.push(a-6,a,a-1, a-6,a-5,a);
-          }
-        }
-      }
-    }
-    g.setAttribute("position", new T.Float32BufferAttribute(points, 3));
-    g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
-    g.setAttribute("skinIndex", new T.Uint16BufferAttribute(indices, 4));
-    g.setAttribute("skinWeight", new T.Float32BufferAttribute(weights, 4));
-    g.setIndex(faces);
-    g.computeVertexNormals();
-    return g;
   }
   // 한 단계 세분(삼각형 하나 → 넷) + Taubin 다듬기. 가장자리(목 구멍 등 열린 테두리)는 움직이지 않아
   // 몸과의 이음매가 벌어지지 않는다. 뼈 가중치는 두 끝점의 값을 섞어 상위 넷만 남긴다.

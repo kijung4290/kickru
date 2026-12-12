@@ -1,0 +1,15 @@
+Kickru 1.6.0 선수 모델 출처
+
+MakeHuman Community의 CC0 인체 기본 메시와 성인 남성 체형 타깃을 바탕으로 얼굴, 목, 팔, 손, 무릎을 제작했다.
+https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/3dobjs
+https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/targets/macrodetails
+https://www.makehumancommunity.org/mpfb/faq/build_other_chargen.html
+
+피부색과 표면 요철은 MakeHuman Community의 CC0 Skins 02 자료에서 유니폼 밖으로 드러나는 부위만 사용했다.
+- MargaretToigo, Light Skin Male Bronze (피부색)
+- Mindfront, Aksel Skin (노멀 맵)
+https://static.makehumancommunity.org/assets/assetpacks/skins02.html
+https://creativecommons.org/publicdomain/zero/1.0/
+
+새 얼굴과 팔다리의 관절 가중치를 경기 모션에 맞추고 눈, 눈썹과 헤어를 새로 제작했다.
+기존 Quaternius 유니폼, 축구화, 뼈대, 동작의 출처는 LICENSE-Quaternius.txt에 있다.

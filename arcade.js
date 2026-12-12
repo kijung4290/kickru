@@ -166,7 +166,7 @@
       kick: 0,
       tackle: 0,
       moving: 0,
-      skin: isFocus ? "#eec49c" : SKIN_TONES[(idx * 3 + (team === "home" ? 1 : 4)) % SKIN_TONES.length],
+      skin: isFocus ? "#eec49c" : SKIN_TONES[(idx * 5 + (team === "home" ? 1 : 4)) % SKIN_TONES.length],
       hair: HAIR_COLORS[(idx * 5 + (team === "home" ? 2 : 3)) % HAIR_COLORS.length],
       speed: 5.7 + (info.ovr - 50) * 0.042,
       slide: 0,

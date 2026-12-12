@@ -1077,8 +1077,8 @@
       }
       const sockGeo = lathe([
         // 무릎 아래 밴드, 종아리 근육과 발목까지 한 메시로 잇는다. 정강이 축은 아래가 +Y다.
-        [.060,-.15],[.065,-.146],[.066,-.125],[.064,-.12],[.067,-.067],
-        [.063,-.025],[.054,.036],[.043,.098],[.044,.112],[.042,.119],[.043,.15],
+        [.018,-.151],[.045,-.15],[.055,-.146],[.056,-.125],[.055,-.12],[.061,-.067],
+        [.058,-.025],[.051,.036],[.043,.098],[.044,.112],[.042,.119],[.043,.15],
       ], 16);
       // 선수 재질에만 쓰는 반사광: 하늘·조명탑·관중석·잔디 색을 흐리게 담은 환경맵
       const envMap = (() => {
@@ -1122,55 +1122,16 @@
         tex.repeat.set(26, 10);
         return tex;
       })();
-      // 얼굴 무늬 (피부색에 곱해짐): 피부 결, 볼 혈색, 눈가 그늘, 코 밑 그늘, 입술, (일부) 수염 자국
-      const faceTexCache = new Map();
-      function faceTexture(face, stubble) {
-        const key = face.head + stubble;
-        if (faceTexCache.has(key)) return faceTexCache.get(key);
-        const map = texture(512, 256, (c, w, h) => {
-          const r = face.radius || 0.1;
-          const px = w / (Math.PI * 2 * r), py = h / face.span; // 얼굴 정면 근처 m → 픽셀
-          const cx = w / 2, eyeY = (1 - face.eyeV) * h;
-          const X = (m) => cx + Math.asin(Math.max(-1, Math.min(1, m / r))) / (Math.PI * 2) * w, Y = (m) => eyeY + m * py; // 눈 기준 아래로 +m
-          c.fillStyle = "#ffffff"; c.fillRect(0, 0, w, h);
-          for (let i = 0; i < 9000; i++) { const g = 236 + Math.random() * 19; c.fillStyle = `rgba(${g},${g - 6},${g - 8},0.5)`; c.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5); }
-          const blob = (x, y, rx, ry, color) => { const gr = c.createRadialGradient(x, y, 0, x, y, Math.max(rx, ry)); gr.addColorStop(0, color); gr.addColorStop(1, "rgba(255,255,255,0)"); c.save(); c.translate(x, y); c.scale(rx / Math.max(rx, ry), ry / Math.max(rx, ry)); c.translate(-x, -y); c.fillStyle = gr; c.beginPath(); c.arc(x, y, Math.max(rx, ry), 0, Math.PI * 2); c.fill(); c.restore(); };
-          for (const sx of [-1, 1]) {
-            blob(X(sx * face.eyeX), Y(0.004), 0.024 * px, 0.015 * py, "rgba(140,95,85,0.26)");  // 눈가 그늘
-            blob(X(sx * 0.05), Y(0.042), 0.034 * px, 0.026 * py, "rgba(225,140,130,0.16)");  // 볼 혈색
-          }
-          blob(X(0), Y(0.05), 0.018 * px, 0.008 * py, "rgba(120,80,70,0.35)");          // 코 밑 그늘
-          if (stubble) { // 턱·인중 수염 자국: 옅게 번진 바탕 위에 아주 작은 점
-            blob(X(0), Y(0.1), 0.062 * px, 0.05 * py, "rgba(95,80,72,0.28)");
-            blob(X(0), Y(0.058), 0.026 * px, 0.007 * py, "rgba(95,80,72,0.3)");
-            c.fillStyle = "rgba(60,48,44,0.1)";
-            for (let i = 0; i < 2600; i++) {
-              const a = Math.random() * Math.PI, rr = Math.sqrt(Math.random());
-              c.fillRect(X(Math.cos(a) * 0.06 * rr), Y(0.068 + Math.sin(a) * 0.06 * rr), 1, 1);
-            }
-          }
-          // 입술
-          const my = Y(0.072);
-          c.fillStyle = "rgba(186,118,110,0.5)";
-          c.beginPath(); c.ellipse(X(0), my - 0.004 * py, 0.019 * px, 0.004 * py, 0, 0, Math.PI * 2); c.fill();
-          c.beginPath(); c.ellipse(X(0), my + 0.0045 * py, 0.017 * px, 0.0052 * py, 0, 0, Math.PI * 2); c.fill();
-          c.strokeStyle = "rgba(90,45,45,0.7)"; c.lineWidth = 1.4;
-          c.beginPath(); c.moveTo(X(-0.021), my); c.quadraticCurveTo(X(0), my + 0.0015 * py, X(0.021), my); c.stroke();
-        });
-        map.wrapS = T.RepeatWrapping;
-        faceTexCache.set(key, map);
-        return map;
-      }
       // 눈 텍스처 (u: 코 쪽 0 → 바깥 1, v: 아래 0 → 위 1): 흰자 · 홍채 · 동공 · 반사광 · 윗눈꺼풀 그늘과 속눈썹 선
       const eyeTexCache = new Map();
       function eyeTexture(iris) {
         if (eyeTexCache.has(iris)) return eyeTexCache.get(iris);
         const map = texture(128, 64, (c, w, h) => {
-          c.fillStyle = "#e9e3dc"; c.fillRect(0, 0, w, h);
+          c.fillStyle = "#c6b8a9"; c.fillRect(0, 0, w, h);
           const sh = c.createRadialGradient(w * 0.45, h * 0.55, h * 0.2, w * 0.45, h * 0.55, w * 0.6);
           sh.addColorStop(0, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(120,80,70,0.55)");
           c.fillStyle = sh; c.fillRect(0, 0, w, h);
-          const ix = w * 0.47, iy = h * 0.46, ir = h * 0.48;
+          const ix = w * 0.51, iy = h * 0.51, ir = h * 0.50;
           const ig = c.createRadialGradient(ix, iy, ir * 0.2, ix, iy, ir);
           ig.addColorStop(0, iris); ig.addColorStop(0.85, iris); ig.addColorStop(1, "#140d09");
           c.fillStyle = ig; c.beginPath(); c.arc(ix, iy, ir, 0, Math.PI * 2); c.fill();
@@ -1191,6 +1152,16 @@
         for (let i = 0; i < 1400; i++) { c.fillStyle = "rgba(40,30,25,0.18)"; c.fillRect(Math.random() * w, Math.random() * h, 1, 6 + Math.random() * 18); }
       });
       hairTex.wrapS = T.RepeatWrapping;
+      const browAlpha = texture(128, 32, (c, w, h) => {
+        for (let y = 0; y < h; y++) {
+          const density = Math.sin(Math.PI * y / h);
+          for (let x = 0; x < w; x++) {
+            const opacity = Math.min(1, density * 1.8) * Math.min(1, x / 17) * (.8 + .2 * Math.sin(x * 3 + y * .6));
+            c.fillStyle = "rgba(255,255,255," + opacity + ")";
+            c.fillRect(x, y, 1, 1);
+          }
+        }
+      });
       const commits = [];
       // 발 뼈의 +Y가 발끝을 향한다. 디딤발은 잔디와 평행하게 하고 발끝만 조금 바깥으로 연다.
       const sole = {};
@@ -1203,29 +1174,32 @@
         const official = p.team === "ref";
         const mats = kitMats(kit, boot, p.role === "GK" || official, !official);
         const jersey = official ? mats.shirt : printShirt(mats.shirt, kit, p);
-        const skin = withEnv(tinted("Skin", p.skin, 0.5), 0.45);
-        const stubble = p.team !== "ref" && (p.slotIdx * 7 + (p.team === "home" ? 1 : 4)) % 3 === 0;
-        const faceMats = new Map(); // 머리 종류별 얼굴 재질 (피부색 × 얼굴 무늬)
-        const faceMat = (face) => {
-          if (!faceMats.has(face.head)) { const m = skin.clone(); m.map = faceTexture(face, stubble); own(m); faceMats.set(face.head, m); }
-          return faceMats.get(face.head);
-        };
-        const skinDark = tinted("Skin_Darker", new T.Color(p.skin).multiplyScalar(0.82), 0.55);
+        // 피부의 원래 혈색을 유지한 채 선수별 피부색에 맞춰 밝기와 색조를 조절한다.
+        const tint = new T.Color(p.skin);
+        tint.r = .135 + tint.r * 1.04;
+        tint.g = .152 + tint.g * 1.46;
+        tint.b = .186 + tint.b * 2.15;
+        const skin = withEnv(tinted("PlayerSkin", tint, .58), .34);
+        skin.normalScale.set(.32, -.32);
         const hair = withEnv(tinted("Hair", p.hair, 0.6), 0.5);
         hair.map = hairTex;
+        const brow = own(hair.clone());
+        brow.map = browAlpha;
+        brow.transparent = true;
+        brow.depthWrite = false;
         const iris = ["#4a2f1f", "#3b2618", "#5b3a22", "#2f4a5a", "#4d5a3a"][(p.slotIdx * 3 + (p.team === "home" ? 0 : 2)) % 5];
         const eyes = withEnv(own(new T.MeshStandardMaterial({ map: eyeTexture(iris), roughness: 0.18, metalness: 0 })), 0.6);
-        const brows = tinted("Eyebrows", p.hair, 0.9);
-        // 머리 3종 중 하나 (심판은 첫 번째)
+
+        // 사용하지 않는 두 얼굴은 복제본에서만 떼어 관절 갱신과 그림자 계산에서 제외한다.
         const head = p.team === "ref" ? 0 : (p.slotIdx * 5 + (p.team === "home" ? 0 : 1)) % 3;
-        ["Head_A", "Head_B", "Head_C"].forEach((n, i) => { const h = model.getObjectByName(n); if (h) h.visible = i === head; });
+        ["Head_A", "Head_B", "Head_C"].forEach((n, i) => { const h = model.getObjectByName(n); if (h && i !== head) h.removeFromParent(); });
         model.traverse((o) => {
           if (!o.isMesh) return;
           o.castShadow = true;
           o.frustumCulled = false;
           const n = o.material.name;
           o.material = n === "LightBrown" ? jersey : n === "LightBlue" ? mats.shorts : n === "Red_Dark" ? mats.boot
-            : n === "White" ? mats.sole : n === "Eye" ? eyes : n === "Skin" ? (o.geometry.userData.face ? faceMat(o.geometry.userData.face) : skin) : n === "Skin_Darker" ? skinDark : n === "Hair" ? hair : n === "Eyebrows" ? brows : o.material;
+            : n === "White" ? mats.sole : n === "Eye" ? eyes : n === "PlayerSkin" ? skin : n === "Hair" ? hair : n === "Eyebrows" ? brow : o.material;
         });
         // GLTFLoader는 이름의 "."을 지우므로 (LowerLeg.L → LowerLegL) 같은 방식으로 찾는다.
         const bone = (n) => model.getObjectByName(T.PropertyBinding.sanitizeNodeName(n));
@@ -1238,7 +1212,7 @@
         };
         // 머리와 상체 크기에 작은 개인차를 둔다. 균일한 배율로 자식 관절의 회전축을 유지한다.
         const build = ((p.slotIdx * 3 + (p.team === "home" ? 1 : 2)) % 5) - 2;
-        bones.head.scale.setScalar(.87 + build * .009);
+        bones.head.scale.setScalar(1 + build * .009);
         bones.spine[2].scale.multiplyScalar(1 + build * .014);
         // 양말: 정강이 뼈를 따라 무릎 아래부터 발목까지
         for (const s of [1, -1]) {
