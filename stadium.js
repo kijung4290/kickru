@@ -990,7 +990,11 @@
           for (let x = 0; x < w; x += 4) { c.fillStyle = "rgba(0,0,0,0.1)"; c.fillRect(x, 0, 2, h); }
         });
       }
-      const sockGeo = own(new T.CylinderGeometry(0.052, 0.045, 0.3, 12, 1, true));
+      const sockGeo = lathe([
+        // 무릎 아래 밴드, 종아리 근육과 발목까지 한 메시로 잇는다. 정강이 축은 아래가 +Y다.
+        [.053,-.15],[.058,-.146],[.058,-.125],[.055,-.12],[.061,-.067],
+        [.058,-.025],[.049,.036],[.043,.098],[.044,.112],[.042,.119],[.043,.15],
+      ], 16);
       // 선수 재질에만 쓰는 반사광: 하늘·조명탑·관중석·잔디 색을 흐리게 담은 환경맵
       const envMap = (() => {
         const env = new T.Scene();
@@ -1103,6 +1107,9 @@
       });
       hairTex.wrapS = T.RepeatWrapping;
       const commits = [];
+      // 발 뼈의 +Y가 발끝을 향한다. 디딤발은 잔디와 평행하게 하고 발끝만 조금 바깥으로 연다.
+      const sole = {};
+      for (const side of [1, -1]) sole[side] = new T.Quaternion().setFromEuler(new T.Euler(Math.PI / 2, side * 0.09, 0, "YXZ"));
       for (const fig of figures) {
         const p = fig.p;
         const model = T.SkeletonUtils.clone(gltf.scene);
@@ -1197,9 +1204,9 @@
         commits.push(() => {
           scene.add(model);
           // 덧입히는 뼈의 클립 자세를 저장해 둔다 (driveSkinned 참고)
-          const posed = [bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k], bones.wrist[k]]).filter(Boolean)]
+          const posed = [bones.head, bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k], bones.wrist[k]]).filter(Boolean)]
             .filter(Boolean).map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone() }));
-          fig.sk = { model, mixer, actions, special, bones, shinLen, posed, phase: 0 };
+          fig.sk = { model, mixer, actions, special, bones, shinLen, posed, phase: 0, plant: new T.Vector3(), sole };
           p.__skinned = true;
           if (fig.number) fig.number.visible = false;
         });
@@ -1219,6 +1226,31 @@
       _q3.multiply(_q2);                         // 부모 기준 회전
       bone.quaternion.slerp(_q3, w);
       bone.updateMatrixWorld(true);
+    }
+
+    // 터치와 디딤발이 같은 다리 길이를 사용한다. 목표는 _w 밖에 두고, 발 회전은 호출부에서 정한다.
+    function reachAnkle(s, sgn, target, fwd, weight) {
+      const upB = s.bones.upLeg[sgn], low = s.bones.lowLeg[sgn], foot = s.bones.foot[sgn];
+      const kneeP = low.getWorldPosition(_w[0]), hipP = upB.getWorldPosition(_w[1]);
+      const shinOld = foot.getWorldPosition(_w[4]).sub(kneeP);
+      // 두 관절 IK: 엉덩이(H)·무릎(K)·발목(A). 무릎은 앞쪽으로 굽는다.
+      const L1 = kneeP.distanceTo(hipP), L2 = s.shinLen[sgn];
+      const toA = _w[2].subVectors(target, hipP);
+      let dA = toA.length();
+      dA = Math.min(Math.max(dA, Math.abs(L1 - L2) + 0.02), L1 + L2 - 0.005);
+      toA.normalize();
+      const along = (L1 * L1 - L2 * L2 + dA * dA) / (2 * dA);
+      const hgt = Math.sqrt(Math.max(0, L1 * L1 - along * along));
+      const pole = _w[5].copy(fwd).addScaledVector(toA, -fwd.dot(toA)).normalize();
+      const kneeT = _w[6].copy(hipP).addScaledVector(toA, along).addScaledVector(pole, hgt);
+      const ankleT = _tapD.copy(hipP).addScaledVector(toA, dA);
+      aimBone(upB, _w[2].subVectors(kneeT, hipP), weight);
+      const kneeNow = low.getWorldPosition(_w[0]);
+      aimBone(low, _w[2].subVectors(ankleT, kneeNow), weight);
+      const shinNew = _w[6].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1));
+      const tip = low.getWorldPosition(_w[7]).addScaledVector(shinNew, s.shinLen[sgn]);
+      foot.position.copy(foot.parent.worldToLocal(tip));
+      _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
     }
 
     // 매 프레임: 동작 클립을 속도·방향에 맞춰 섞고, 특수 동작이면 기본 인형 관절 방향에 맞춘다.
@@ -1297,6 +1329,21 @@
       s.model.updateMatrixWorld(true);
 
       const wLeg = fig.wLeg || 0, wArm = fig.wArm || 0, wSpine = fig.wSpine || 0;
+      // 가속할 때 몸을 덮고 감속할 때 세운다. 회전 안쪽으로 기울며 시선이 먼저 돌아간다.
+      const free = keep * (1 - Math.max(wSpine, wLeg));
+      const bank = (p.lean || 0) * free;
+      const drive = Math.max(-0.13, Math.min(0.16, (p.acceleration || 0) * 0.009)) * free;
+      const twist = fig.kickTwist * keep;
+      for (const sp of s.bones.spine) {
+        sp.rotateX(drive / 3);
+        sp.rotateZ(-bank / 3);
+        sp.rotateY((twist + bank * 0.55) / 3);
+      }
+      const gaze = game.ball.owner === p ? 0 : fig.neck.rotation.y * 0.68;
+      s.bones.head.rotateY((gaze * free - twist * 0.55) + bank * 0.45);
+      s.bones.head.rotateX((fig.neck.rotation.x * 0.7) * free - drive * 0.55);
+      s.bones.head.rotateZ(bank * 0.65);
+
       // ── 팔 흔들기 ──
       // 모션 캡처 팔은 이 모형에 옮겨 붙이면 팔꿈치가 옆으로 벌어지고 손이 배 앞에 머물러 어색하다.
       // 그래서 걸음 박자(s.phase: 0이면 왼발, 0.5면 오른발이 앞)에 맞춰 팔을 직접 흔든다:
@@ -1315,14 +1362,15 @@
         // 팔의 기준은 상체: 달릴 때 몸을 앞으로 숙이면 팔도 같이 기운다.
         const chest = s.bones.spine[s.bones.spine.length - 1] || s.bones.body;
         const upB = _aN.copy(UP).applyQuaternion(chest.getWorldQuaternion(_q1));
-        const left = _aS.set(-Math.sin(p.heading), 0, -Math.cos(p.heading));
+        const left = _aS.set(Math.cos(fig.yaw + twist), 0, -Math.sin(fig.yaw + twist));
         const fwd = _aF.crossVectors(left, upB).normalize(); // 상체 기준 앞 (몸을 숙인 만큼 아래로)
         const upT = _aU.crossVectors(fwd, left).normalize(); // 상체 위
         const upX = upT.x, upY = upT.y, upZ = upT.z;
         for (const sg of [1, -1]) {
           // 앞으로보다 뒤로 조금 더 흔든다
           const swing = -sg * cyc, th = amp * swing * (swing < 0 ? 1.15 : 0.9) + 0.05 * run + (fig.rcv || 0) * 0.12 + (sp < 0.25 ? 0.03 * Math.sin(game.time * 1.7 + sg) : 0);
-          const ca = Math.cos(abd), sa = Math.sin(abd);
+          const spread = abd + Math.max(0, -sg * bank) * 1.35;
+          const ca = Math.cos(spread), sa = Math.sin(spread);
           const dUp = _aU.set(-upX * Math.cos(th) * ca, -upY * Math.cos(th) * ca, -upZ * Math.cos(th) * ca).addScaledVector(fwd, Math.sin(th) * ca).addScaledVector(left, sg * sa);
           const n = _aN.copy(fwd).addScaledVector(dUp, -fwd.dot(dUp)).normalize(); // 위팔에 수직인 앞쪽
           const b = bend + 0.3 * run * Math.max(0, swing); // 앞으로 흔드는 팔은 더 굽힌다 (손이 가슴 쪽으로)
@@ -1341,11 +1389,9 @@
         if (tapW <= 0.01) continue;
         const style = tf.style || "push";
         const pose = TAP_POSE[style] || TAP_POSE.push;
-        const upB = s.bones.upLeg[sgn], low = s.bones.lowLeg[sgn], foot = s.bones.foot[sgn];
+        const foot = s.bones.foot[sgn];
         const fwd = _w[3].set(Math.cos(p.heading), 0, -Math.sin(p.heading));
         const left = _tapL.set(-Math.sin(p.heading), 0, -Math.cos(p.heading)); // 몸 왼쪽 (세계)
-        const kneeP = low.getWorldPosition(_w[0]), hipP = upB.getWorldPosition(_w[1]);
-        const shinOld = foot.getWorldPosition(_w[4]).sub(kneeP);
         const bb = game.ball;
         let target;
         if (style === "trap") {
@@ -1366,24 +1412,7 @@
           target.addScaledVector(left, sgn * (pose.lat + tf.var * 0.025));
           if (tf.after > 0) { tf.plant.copy(target); tf.plant.y = pose.sole ? 0.14 : 0.1; tf.planted = true; target.copy(tf.plant); }
         }
-        // 두 관절 IK: 엉덩이(H)·무릎(K)·발목(A). 무릎은 앞쪽으로 굽는다.
-        const L1 = kneeP.distanceTo(hipP), L2 = s.shinLen[sgn];
-        const toA = _w[2].subVectors(target, hipP);
-        let dA = toA.length();
-        dA = Math.min(Math.max(dA, Math.abs(L1 - L2) + 0.02), L1 + L2 - 0.005);
-        toA.normalize();
-        const along = (L1 * L1 - L2 * L2 + dA * dA) / (2 * dA);
-        const hgt = Math.sqrt(Math.max(0, L1 * L1 - along * along));
-        const pole = _w[5].copy(fwd).addScaledVector(UP, 0.15).addScaledVector(toA, -fwd.dot(toA)).normalize();
-        const kneeT = _w[6].copy(hipP).addScaledVector(toA, along).addScaledVector(pole, hgt);
-        const ankleT = _tapD.copy(hipP).addScaledVector(toA, dA);
-        aimBone(upB, _w[2].subVectors(kneeT, hipP), tapW);
-        const kneeNow = low.getWorldPosition(_w[0]);
-        aimBone(low, _w[2].subVectors(ankleT, kneeNow), tapW);
-        const shinNew = _w[6].copy(UP).applyQuaternion(low.getWorldQuaternion(_q1));
-        const tip = low.getWorldPosition(_w[7]).addScaledVector(shinNew, s.shinLen[sgn]);
-        foot.position.copy(foot.parent.worldToLocal(tip));
-        _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
+        reachAnkle(s, sgn, target, fwd, tapW);
         // 발 돌리기: 인사이드는 발끝을 바깥으로(발 안쪽이 공을 향함), 아웃사이드는 안으로, 발등은 발끝을 내리고, 발바닥은 발끝을 든다
         _tapQ.setFromAxisAngle(UP, sgn * (pose.yaw + tf.var * 0.12) * tapW);
         _tapQ2.setFromAxisAngle(left, -pose.pitch * tapW);
@@ -1392,6 +1421,7 @@
         foot.quaternion.copy(_q1);
         foot.updateMatrixWorld(true);
       }
+      if (!fig.plantWeight) s.planted = false;
       if (wLeg + wArm + wSpine <= 0.001) return;
       // 몸통: 기본 인형 몸 관절의 위 방향과 높이를 따른다 (웅크리기·슬라이딩·다이빙).
       if (wSpine > 0 || wLeg > 0) {
@@ -1407,6 +1437,17 @@
         const up = fig.body.localToWorld(_v2.set(0, 0.5, 0)).sub(fig.body.getWorldPosition(_v3));
         for (const sp of s.bones.spine) aimBone(sp, up, wSpine * 0.6);
       }
+      // 공을 찬 순간의 지면 위치를 기억하고, 몸이 앞으로 빠져나갈 때는 자연스럽게 뒤꿈치를 뗀다.
+      const support = -(p.foot || -1);
+      const plant = fig.plantWeight * keep;
+      if (plant > 0 && (!s.planted || p.kickAnim > s.lastKick || support !== s.support)) {
+        s.plant.set(p.x, 0.029, -p.y)
+          .addScaledVector(_w[0].set(Math.cos(h), 0, -Math.sin(h)), 0.09)
+          .addScaledVector(_w[1].set(-Math.sin(h), 0, -Math.cos(h)), support * 0.16);
+        s.support = support;
+      }
+      s.planted = plant > 0;
+      s.lastKick = p.kickAnim;
       const [jA, jB, jC, dirV, shinOld, shinNew, tip, cur] = _w;
       for (const limb of fig.limbs) {
         const sgn = limb.sign;
@@ -1426,6 +1467,29 @@
           _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
           foot.parent.getWorldQuaternion(_q1).invert().multiply(_q2);
           foot.quaternion.slerp(_q1, wLeg);
+          if (plant && sgn === support) {
+            const travel = Math.hypot(p.x - s.plant.x, -p.y - s.plant.z);
+            const hold = plant * clamp01((0.53 - travel) / 0.23);
+            if (hold > 0) {
+              reachAnkle(s, sgn, s.plant, _w[3].set(Math.cos(h), 0, -Math.sin(h)), hold);
+              foot.quaternion.slerp(s.sole[sgn], hold);
+            }
+          } else if (sgn !== support && fig.contactWeight > 0) {
+            // 공 중심은 선수 앞 46cm에서 출발한다. 공이 떠난 뒤에는 공을 쫓지 않고 팔로스루로 이어진다.
+            const fwd = _w[3].set(Math.cos(h), 0, -Math.sin(h));
+            const open = Math.abs(fig.bootYaw);
+            const target = _tapT.set(p.x, 0.07, -p.y)
+              .addScaledVector(fwd, 0.165 + 0.17 * open)
+              .addScaledVector(_tapL.set(-Math.sin(h), 0, -Math.cos(h)), sgn * 0.045);
+            const weight = fig.contactWeight * keep;
+            reachAnkle(s, sgn, target, fwd, weight);
+            foot.quaternion.slerp(s.sole[sgn], weight);
+          }
+          if (sgn !== support && fig.bootYaw) {
+            _tapQ.setFromAxisAngle(UP, sgn * fig.bootYaw);
+            foot.getWorldQuaternion(_q2).premultiply(_tapQ);
+            foot.quaternion.copy(foot.parent.getWorldQuaternion(_q1).invert().multiply(_q2));
+          }
           foot.updateMatrixWorld(true);
         }
         if (wArm > 0) {
@@ -1438,7 +1502,7 @@
       }
     }
     loadSkinned();
-    if (TEST_MODE) game._figs = figures; // 점검용: 선수 모형 접근
+    if (TEST_MODE) { game._figs = figures; game._renderFrame = render; }
 
     function render() {
       adaptQuality();
@@ -1514,6 +1578,16 @@
         // 맞히는 순간(tapHit)이 최고점인 곡선. 오르내림 모두 부드러운 S자(smoothstep)라 시작·끝에서 다리가 툭 튀지 않는다.
         const tapU = p.tapT > 0 ? 1 - p.tapT / (p.tapDur || 0.22) : 0, tapHit = p.tapHit || 0.45;
         const smooth = (x) => { const c = Math.min(1, Math.max(0, x)); return c * c * (3 - 2 * c); };
+        // 타격 뒤 어깨는 골반을 따라 돌고, 다리는 마지막 45% 동안 다음 걸음으로 넘어간다.
+        const follow = kicking * smooth((1 - kp) / 0.45);
+        const inside = p.kickType === "pass" || p.kickType === "finesse";
+        const outside = p.kickType === "trivela";
+        const groundKick = !jp && !bc && !p.kickHigh && p.kickType !== "touch";
+        fig.plantWeight = groundKick ? kicking * smooth((0.55 - kp) / 0.3) : 0;
+        fig.contactWeight = groundKick ? kicking * (1 - smooth(kp / 0.23)) : 0;
+        fig.bootYaw = (inside ? 0.85 : outside ? -0.48 : 0) * follow * (1 - smooth(kp / 0.7));
+        fig.kickTwist = (p.foot || -1) * (windingUp * 0.28 +
+          follow * (0.15 - smooth(kp / 0.42) * (inside ? 0.36 : 0.55) * force));
         const tapOn = p.tapT > 0 && !p.kickAnim && !slide && !tackling;
         const tap = tapOn ? (tapU < tapHit ? smooth(tapU / tapHit) : smooth(1 - (tapU - tapHit) / (1 - tapHit))) : 0;
         // 발마다 따로 가중치를 둔다: 새 터치가 앞 터치를 끊거나 발이 바뀌어도, 각 발은 초당 속도 제한으로 따라가 끊김이 없다.
@@ -1710,11 +1784,11 @@
         fig.clipCheer = { w: cheerClip ? fig.cheer : 0, kind: cheerClip };
         const slideO = mc.slideL ? 0 : slide, fallO = mc.knock ? 0 : fallen, jumpO = mc.jump ? 0 : jp;
         const cheerO = cheerClip && mc.dance ? 0 : fig.cheer;
-        fig.wLeg = Math.min(1, Math.max(kicking, windingUp, tackling ? 1 : 0, slideO, dive, jumpO, fallO, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
+        fig.wLeg = Math.min(1, Math.max(follow, windingUp, tackling ? 1 : 0, slideO, dive, jumpO, fallO, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
         // 특수 동작 팔(기본 인형 팔)의 가중치: 켜질 때는 바로, 꺼질 때는 0.2초에 걸쳐 내려 팔이 툭 튀지 않게 한다.
-        const wArmT = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, kicking * 0.8, windingUp * 0.8, game.time < (p.flagUntil || 0) ? 1 : 0));
+        const wArmT = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, follow * 0.8, windingUp * 0.8, game.time < (p.flagUntil || 0) ? 1 : 0));
         fig.wArm = wArmT >= (fig.wArm || 0) ? wArmT : Math.max(wArmT, (fig.wArm || 0) - elapsed * 5);
-        fig.wSpine = Math.min(1, Math.max(slideO, dive, fallO, kneeSlide, bc, crouch * 0.7, kicking * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch, Math.min(1, (p.duelT || 0) / 0.2) * 0.7));
+        fig.wSpine = Math.min(1, Math.max(slideO, dive, fallO, kneeSlide, bc, crouch * 0.7, follow * 0.6, windingUp * 0.6, tackling ? 0.8 : 0, hd, ch, Math.min(1, (p.duelT || 0) / 0.2) * 0.7));
         root.updateMatrixWorld(true);
         if (fig.sk) driveSkinned(fig, animDt);
       }

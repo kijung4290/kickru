@@ -19,6 +19,8 @@ const CHECKS = {
   "smoke-match": (r) => [r.errs.length === 0, `오류 ${r.errs.length}개, 경기 ${r.min}분 진행, 선수 ${r.players}명`],
   "pass-assist": (r) => [r.pct >= 85, `사용자 패스 성공률 ${r.pct}% (${r.ok}/${r.tries}) — 기준 85% 이상`],
   "dribble-contact": (r) => [r.median <= 0.25 && r.lost === 0, `터치 순간 발목–공 거리 중앙값 ${r.median}m (기준 0.25m 이하), 드리블 중 소유 잃음 ${r.lost}번`],
+  "kick-plant": (r) => [!r.errs.length && r.slide < 0.01 && r.height < 0.015 && r.gap < 0.025 && r.drift < 0.002 && r.end < 0.02,
+    `양발 패스·파워 슛 최대 오차 — 디딤발 이동 ${(100*r.slide).toFixed(2)}cm, 밑창 높이 ${(100*r.height).toFixed(2)}cm, 공 접촉 ${(100*r.gap).toFixed(2)}cm, 정지 시 머리 회전 ${r.drift.toFixed(4)}rad, 종료 시 다리 가중치 ${r.end.toFixed(3)}`],
   "foot-slip": (r) => [r.ratio >= 0.85 && r.ratio <= 1.5, `달리기 때 땅에 닿은 발이 뒤로 가는 속도 / 실제 속도 = ${r.ratio} (기준 0.85~1.5)`],
   "offside": (r) => [!!r.event && r.state === "dead", `오프사이드 판정: ${r.event || "없음"}`],
   "fouls": (r) => [r.cards + r.advantages > 0 && r.sentOffAfterTwoYellows, `카드 ${r.cards}장, 어드밴티지 ${r.advantages}번, 경고 두 장이면 퇴장: ${r.sentOffAfterTwoYellows}`],
