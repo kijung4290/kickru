@@ -1,6 +1,6 @@
 {
   "name": "kickru-edition",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "벤치에서 발롱까지 : 선수 스탯 에디터 + 구단 감독 3D/2D 매치 + 로컬 폴더 저장 에디션",
   "main": "electron-main.js",
   "scripts": {

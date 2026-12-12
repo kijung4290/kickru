@@ -338,7 +338,9 @@
       if (kitMats.has(key)) return kitMats.get(key);
       const hash = [...key].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
       const pattern = !plain && kit.shirt2 && kit.shirt2.toLowerCase() !== kit.shirt.toLowerCase() ? ["stripes", "sash", "panels"][hash % 3] : "plain";
-      const map = texture(512, 256, (c, w, h) => {
+      const map = texture(1024, 512, (c) => {
+        c.scale(2, 2);
+        const w = 512, h = 256;
         c.fillStyle = kit.shirt; c.fillRect(0, 0, w, h);
         c.globalAlpha = 0.9;
         c.fillStyle = kit.shirt2;
@@ -347,20 +349,57 @@
         } else if (pattern === "sash") {
           c.beginPath(); c.moveTo(w * 0.86, 10); c.lineTo(w * 0.98, 10); c.lineTo(w * 0.14 + w, h); c.lineTo(w * 0.02 + w, h); c.closePath(); c.fill();
           c.beginPath(); c.moveTo(w * 0.86 - w, 10); c.lineTo(w * 0.98 - w, 10); c.lineTo(w * 0.14, h); c.lineTo(w * 0.02, h); c.closePath(); c.fill();
-        } else {
+        } else if (pattern === "panels") {
           for (const u of [0.25, 0.75]) c.fillRect(u * w - 18, h * 0.05, 36, h * 0.75);
         }
         c.globalAlpha = 1;
-        // 목둘레·밑단 마감선
-        c.fillStyle = kit.shirt2 || "#ffffff"; c.fillRect(0, 0, w, h * 0.05);
-        c.fillStyle = "rgba(0,0,0,0.22)"; c.fillRect(0, h * 0.8, w, h * 0.04);
+        // 가슴은 양 끝, 등은 중앙이다. 목선과 옆구리에 파이핑을 넣는다.
+        const trim = kit.shirt2 || kit.num || "#fff";
+        c.fillStyle = trim;
+        c.fillRect(0, 0, w, 13);
+        c.fillRect(0, h - 6, w, 3);
+        for (const u of [0.25, 0.75]) {
+          c.fillStyle = "rgba(0,0,0,.17)";
+          c.fillRect(w*u-9, 13, 18, h-19);
+          c.fillStyle = trim;
+          c.fillRect(w*u-1, 13, 2, h-19);
+        }
         if (sponsor) {
-          // 가슴 스폰서 (정면 = 양쪽 끝)
-          c.font = "italic 900 30px Arial"; c.textAlign = "center"; c.textBaseline = "middle";
-          c.fillStyle = kit.num || "#ffffff";
-          for (const cx of [0, w]) c.fillText("KICKRU", cx, h * 0.55);
-          // 왼쪽 가슴 엠블럼
-          c.fillStyle = kit.shirt2 || "#ffffff"; c.beginPath(); c.arc(w - 46, h * 0.46, 9, 0, Math.PI * 2); c.fill();
+          const ink = kit.num || "#fff";
+          c.font = "italic 900 24px Arial"; c.textAlign = "center"; c.textBaseline = "middle";
+          c.lineJoin = "round"; c.strokeStyle = kit.shirt; c.lineWidth = 3;
+          c.fillStyle = ink;
+          for (const cx of [0, w]) {
+            c.strokeText("KICKRU", cx, 98);
+            c.fillText("KICKRU", cx, 98);
+          }
+          // 2색 방패 문장과 반대쪽 가슴의 산 모양 자수
+          c.save(); c.translate(42, 58);
+          c.beginPath(); c.moveTo(-12,-10); c.lineTo(12,-10); c.lineTo(11,3);
+          c.quadraticCurveTo(9,10,0,14); c.quadraticCurveTo(-9,10,-11,3); c.closePath();
+          c.fillStyle = kit.shirt; c.fill(); c.strokeStyle = ink; c.lineWidth = 2; c.stroke();
+          c.fillStyle = ink; c.fillRect(-9,-7,18,3);
+          for (const x of [-6,0,6]) c.fillRect(x-1.6,-1,3.2,x ? 7 : 11);
+          c.restore();
+          c.fillStyle = ink;
+          for (let j=0; j<3; j++) {
+            const x=w-52+7*j;
+            c.beginPath(); c.moveTo(x,62); c.lineTo(x+6,56-j*3);
+            c.lineTo(x+11,56-j*3); c.lineTo(x+5,62); c.fill();
+          }
+        }
+        // 겨드랑이와 허리에서 안쪽으로 흐르는 주름의 밝은 면과 그늘
+        for (const x of [0, w/2, w]) for (const d of [-1,1]) {
+          c.save(); c.translate(x,0); c.scale(d,1);
+          for (const [y,dy,len] of [[67,30,43],[84,32,28],[150,44,63],[177,24,76],[209,-16,47],[217,15,82],[240,-6,60]]) {
+            const shade = c.createLinearGradient(90,y,90-len,y+dy);
+            shade.addColorStop(0,"rgba(0,0,0,.21)"); shade.addColorStop(1,"rgba(0,0,0,0)");
+            c.fillStyle=shade; c.beginPath(); c.moveTo(96,y);
+            c.quadraticCurveTo(68,y+dy*.7,90-len,y+dy);
+            c.quadraticCurveTo(65,y+dy*.7+7,96,y+10); c.fill();
+            c.strokeStyle="rgba(255,255,255,.06)"; c.lineWidth=1.5; c.stroke();
+          }
+          c.restore();
         }
         // 직조 무늬
         for (let y = 0; y < h; y += 2) for (let x = (y / 2) % 2 * 2; x < w; x += 4) { c.fillStyle = "rgba(0,0,0,0.07)"; c.fillRect(x, y, 2, 2); }
@@ -483,7 +522,7 @@
       g.addColorStop(0,"rgba(0,0,0,0.5)"); g.addColorStop(0.55,"rgba(0,0,0,0.2)"); g.addColorStop(1,"rgba(0,0,0,0)");
       c.fillStyle=g; c.fillRect(0,0,w,h);
     });
-    const blobs = new T.InstancedMesh(flat, decal({map:blobMap}), figures.length+1);
+    const blobs = new T.InstancedMesh(flat, decal({map:blobMap}), figures.length*3+1);
     blobs.frustumCulled=false;
     scene.add(blobs);
     const blobMatrix = new T.Matrix4(), blobPos = new T.Vector3(), blobScale = new T.Vector3(), upright = new T.Quaternion();
@@ -948,6 +987,52 @@
         own(m);
         return m;
       };
+      // 3D 상의 자체에 인쇄해 등판을 따라 구부러지게 한다. 선수별로 색상 맵만 따로 만든다.
+      function printShirt(base, kit, p) {
+        const shirt = own(base.clone());
+        shirt.map = texture(1024, 512, (c, w, h) => {
+          c.drawImage(base.map.image, 0, 0, w, h);
+          c.textAlign = "center"; c.lineJoin = "round";
+          c.strokeStyle = kit.shirt; c.fillStyle = kit.num || "#fff";
+          const print = (text, y, font, width, line) => {
+            c.font = font; c.lineWidth = line;
+            c.strokeText(text, w/2, y, width); c.fillText(text, w/2, y, width);
+          };
+          print(String(p.name || "").toUpperCase(), 123, "900 38px Arial, Malgun Gothic", 220, 6);
+          print(String(p.num), 302, "900 192px Arial", 208, 11);
+        });
+        shirt.map.wrapS = T.RepeatWrapping;
+        return shirt;
+      }
+      // 발등 끈과 양옆의 패널은 팀과 관계없이 축구화 색별로 공유한다.
+      const boots = new Map();
+      function footballBoot(color) {
+        if (boots.has(color)) return boots.get(color);
+        const boot = withEnv(tinted("Red_Dark", "#fff", .46), .35);
+        boot.map = texture(256, 128, (c, w, h) => {
+          c.fillStyle = color; c.fillRect(0,0,w,h);
+          const trim = color === "#f2f2ee" ? "#162234" : "#faf6e8";
+          for (const side of [-1,1]) {
+            c.save(); c.translate(0,64); c.scale(1,side);
+            c.fillStyle = "rgba(10,16,30,.4)";
+            c.beginPath(); c.moveTo(0,14); c.lineTo(60,26); c.lineTo(96,64); c.lineTo(0,64); c.fill();
+            c.fillStyle = trim;
+            c.beginPath(); c.moveTo(55,46); c.lineTo(128,22); c.lineTo(191,38);
+            c.lineTo(132,34); c.lineTo(80,53); c.fill();
+            c.strokeStyle = "rgba(0,0,0,.28)"; c.lineWidth = 2;
+            for (let i=0; i<3; i++) {
+              c.beginPath(); c.moveTo(190+i*11,0); c.quadraticCurveTo(185+i*11,22,170+i*11,52); c.stroke();
+            }
+            c.restore();
+          }
+          c.strokeStyle = trim; c.lineWidth=4; c.lineCap="round";
+          for (let x=88; x<=155; x+=13) {
+            c.beginPath(); c.moveTo(x,53); c.lineTo(x+5,75); c.stroke();
+          }
+        });
+        boots.set(color,boot);
+        return boot;
+      }
       const kitCache = new Map();
       const kitMats = (kit, bootColor, plain, sponsor) => {
         const key = [kit.shirt, kit.shirt2, kit.shorts, kit.socks, bootColor, plain, sponsor].join("|");
@@ -960,7 +1045,7 @@
           kitCache.set(key, {
             shirt,
             shorts: withEnv(own(new T.MeshStandardMaterial({ map: shortsTexture(kit), roughness: 0.7, normalMap: fabricNormal, normalScale: new T.Vector2(0.3, 0.3) })), 0.4),
-            boot: tinted("Red_Dark", bootColor, 0.35),
+            boot: footballBoot(bootColor),
             sole: tinted("White", "#e5e7e2", 0.6),
             socks: own(new T.MeshStandardMaterial({ map: sockTexture(kit), roughness: 0.9 })),
           });
@@ -985,15 +1070,15 @@
         return texture(128, 128, (c, w, h) => {
           c.fillStyle = kit.socks; c.fillRect(0, 0, w, h);
           c.fillStyle = kit.shirt2 || "#ffffff";
-          c.fillRect(0, h * 0.08, w, h * 0.07);
-          c.fillRect(0, h * 0.2, w, h * 0.04);
+          c.fillRect(0, h * 0.89, w, h * 0.07);
+          c.fillRect(0, h * 0.81, w, h * 0.04);
           for (let x = 0; x < w; x += 4) { c.fillStyle = "rgba(0,0,0,0.1)"; c.fillRect(x, 0, 2, h); }
         });
       }
       const sockGeo = lathe([
         // 무릎 아래 밴드, 종아리 근육과 발목까지 한 메시로 잇는다. 정강이 축은 아래가 +Y다.
-        [.053,-.15],[.058,-.146],[.058,-.125],[.055,-.12],[.061,-.067],
-        [.058,-.025],[.049,.036],[.043,.098],[.044,.112],[.042,.119],[.043,.15],
+        [.060,-.15],[.065,-.146],[.066,-.125],[.064,-.12],[.067,-.067],
+        [.063,-.025],[.054,.036],[.043,.098],[.044,.112],[.042,.119],[.043,.15],
       ], 16);
       // 선수 재질에만 쓰는 반사광: 하늘·조명탑·관중석·잔디 색을 흐리게 담은 환경맵
       const envMap = (() => {
@@ -1085,7 +1170,7 @@
           const sh = c.createRadialGradient(w * 0.45, h * 0.55, h * 0.2, w * 0.45, h * 0.55, w * 0.6);
           sh.addColorStop(0, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(120,80,70,0.55)");
           c.fillStyle = sh; c.fillRect(0, 0, w, h);
-          const ix = w * 0.42, iy = h * 0.5, ir = h * 0.42;
+          const ix = w * 0.47, iy = h * 0.46, ir = h * 0.48;
           const ig = c.createRadialGradient(ix, iy, ir * 0.2, ix, iy, ir);
           ig.addColorStop(0, iris); ig.addColorStop(0.85, iris); ig.addColorStop(1, "#140d09");
           c.fillStyle = ig; c.beginPath(); c.arc(ix, iy, ir, 0, Math.PI * 2); c.fill();
@@ -1117,6 +1202,7 @@
         const boot = ["#1f2329", "#f2f2ee", "#e8502b", "#2563eb", "#facc15"][(p.slotIdx * 7 + (p.team === "home" ? 0 : 2)) % 5];
         const official = p.team === "ref";
         const mats = kitMats(kit, boot, p.role === "GK" || official, !official);
+        const jersey = official ? mats.shirt : printShirt(mats.shirt, kit, p);
         const skin = withEnv(tinted("Skin", p.skin, 0.5), 0.45);
         const stubble = p.team !== "ref" && (p.slotIdx * 7 + (p.team === "home" ? 1 : 4)) % 3 === 0;
         const faceMats = new Map(); // 머리 종류별 얼굴 재질 (피부색 × 얼굴 무늬)
@@ -1138,7 +1224,7 @@
           o.castShadow = true;
           o.frustumCulled = false;
           const n = o.material.name;
-          o.material = n === "LightBrown" ? mats.shirt : n === "LightBlue" ? mats.shorts : n === "Red_Dark" ? mats.boot
+          o.material = n === "LightBrown" ? jersey : n === "LightBlue" ? mats.shorts : n === "Red_Dark" ? mats.boot
             : n === "White" ? mats.sole : n === "Eye" ? eyes : n === "Skin" ? (o.geometry.userData.face ? faceMat(o.geometry.userData.face) : skin) : n === "Skin_Darker" ? skinDark : n === "Hair" ? hair : n === "Eyebrows" ? brows : o.material;
         });
         // GLTFLoader는 이름의 "."을 지우므로 (LowerLeg.L → LowerLegL) 같은 방식으로 찾는다.
@@ -1150,21 +1236,16 @@
           upArm: { 1: bone("UpperArm.L"), [-1]: bone("UpperArm.R") }, lowArm: { 1: bone("LowerArm.L"), [-1]: bone("LowerArm.R") },
           wrist: { 1: bone("Wrist.L"), [-1]: bone("Wrist.R") },
         };
-        bones.head.scale.setScalar(0.88);
+        // 머리와 상체 크기에 작은 개인차를 둔다. 균일한 배율로 자식 관절의 회전축을 유지한다.
+        const build = ((p.slotIdx * 3 + (p.team === "home" ? 1 : 2)) % 5) - 2;
+        bones.head.scale.setScalar(.87 + build * .009);
+        bones.spine[2].scale.multiplyScalar(1 + build * .014);
         // 양말: 정강이 뼈를 따라 무릎 아래부터 발목까지
         for (const s of [1, -1]) {
           const sock = new T.Mesh(sockGeo, mats.socks);
           sock.position.set(0, 0.24, 0);
           sock.castShadow = true;
           bones.lowLeg[s].add(sock);
-        }
-        // 등번호·이름: 가슴 뼈 뒤쪽 (심판은 없음)
-        if (p.team !== "ref" && fig.numberMap) {
-          const num = new T.Mesh(plane, basic({ map: fig.numberMap, transparent: true, depthWrite: false }));
-          num.scale.set(0.26, 0.26, 1);
-          bones.spine[2].add(num);
-          num.position.set(0, 0.12, -0.155);
-          num.rotation.y = Math.PI;
         }
         // 부심 깃발
         if (p.role === "AR" && bones.wrist[-1]) {
@@ -1379,6 +1460,17 @@
           aimBone(s.bones.lowArm[sg], dLow, wProc);
           // 손목: 모션 캡처의 꺾인 손목(손이 앞으로 90°)을 그대로 두면 팔이 배 앞으로 나온 것처럼 보인다 → 손을 아래팔과 나란히
           if (s.bones.wrist[sg]) aimBone(s.bones.wrist[sg], dLow, wProc);
+        }
+      }
+      // 정지 클립에서 발목이 잔디에 파묻히면 발을 지면에 맞추고 무릎을 다시 굽힌다.
+      const standing = (1 - move) * free * (1 - (fig.tapW || 0));
+      if (standing > .01) for (const side of [1, -1]) {
+        const foot = s.bones.foot[side];
+        const target = foot.getWorldPosition(_tapT);
+        if (target.y < .029) {
+          target.y = .029;
+          reachAnkle(s, side, target, _w[3].set(Math.cos(h), 0, -Math.sin(h)), standing);
+          foot.quaternion.slerp(s.sole[side], standing);
         }
       }
       // 드리블 터치: 모션 캡처 달리기 위에서 터치하는 발을 공으로 옮긴다 (발마다 따로, 가중치는 그림 쪽에서 부드럽게 오르내림).
@@ -1810,9 +1902,20 @@
       }
       ball.position.set(b.x, Math.max(0.145, b.z), -b.y);
 
-      figures.forEach(({p}, i) => {
+      // 한 번의 그리기로 몸 그림자와 두 발의 접지 그림자를 함께 갱신한다.
+      figures.forEach(({p, sk}, i) => {
         blobMatrix.compose(blobPos.set(p.x, 0.02, -p.y), upright, blobScale.set(1.2, 1, 1.2));
-        blobs.setMatrixAt(i, blobMatrix);
+        blobs.setMatrixAt(i, p.sentOff ? zeroMatrix : blobMatrix);
+        for (let j = 0; j < 2; j++) {
+          const index = figures.length + 1 + 2*i + j;
+          if (!realOn || !sk || p.sentOff) { blobs.setMatrixAt(index, zeroMatrix); continue; }
+          const foot = sk.bones.foot[j ? 1 : -1];
+          foot.localToWorld(blobPos.set(0,.068,0));
+          const k = Math.max(0, Math.min(1, (.24 - blobPos.y) / .18));
+          blobPos.y = .022;
+          blobMatrix.compose(blobPos, upright, blobScale.set(.37*k, 1, .37*k));
+          blobs.setMatrixAt(index, blobMatrix);
+        }
       });
       const ballBlob = 0.42 + Math.max(0, b.z - 0.11) * 0.08;
       blobMatrix.compose(blobPos.set(b.x, 0.021, -b.y), upright, blobScale.set(ballBlob, 1, ballBlob));

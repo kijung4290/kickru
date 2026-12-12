@@ -5,7 +5,10 @@ const path = require("path");
 const { execFile } = require("child_process");
 
 const ROOT = __dirname;
-const SAVES_DIR = path.join(ROOT, "saves");
+// 설치판에서는 읽기 전용 앱 묶음 밖에 저장한다. 개발판과 웹 서버의 기존 저장 위치는 유지한다.
+const saveRoot = process.versions.electron && require("electron").app?.isPackaged
+  ? require("electron").app.getPath("userData") : ROOT;
+const SAVES_DIR = path.join(saveRoot, "saves");
 const DEFAULT_PORT = Number(process.env.PORT) || 3300;
 const VERSION_ID = "1794635099051";
 
