@@ -5,7 +5,7 @@
   const scriptBase = new URL(".", document.currentScript.src);
   const TEST_MODE = !!window.__KR_TEST__; // 자동 점검(tests/run.mjs)이 켜 둔다
   // 실사 모형 준비(불러오기·다듬기·UV)는 stadium-model.js에 있다.
-  const { loadSkinnedAsset, prepareSkinnedAsset } = window.KickruModel;
+  const { loadSkinnedAsset, prepareSkinnedAsset, distantGeometry } = window.KickruModel;
   function create(canvas, game) {
     const T = window.THREE;
     const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -30,7 +30,8 @@
     Object.assign(sun.shadow.camera, { left: -72, right: 72, top: 60, bottom: -60, far: 160 });
     sun.shadow.camera.updateProjectionMatrix();
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.normalBias = 0.035;
+    sun.shadow.normalBias = .022;
+    sun.shadow.bias = -.00012;
     scene.add(sun);
 
     const resources = new Set();
@@ -77,7 +78,7 @@
         for (let x = 0; x < w; x++) {
           const mx = colX[x];
           const patch = Math.sin(mx * 0.21 + wave) * 0.03;
-          const grain = colStripe[x] * cross + patch + (Math.random() - 0.5) * 0.13;
+          const grain = colStripe[x] * cross + patch + (Math.random() - .5) * .23;
           // 닳은 자국은 골문 앞과 센터 근처에서만 계산한다.
           let worn = 0;
           if (nearGoalRow && Math.abs(mx) > 40) {
@@ -87,9 +88,9 @@
             worn = wear(mx, my, 0, 0, 2.5, 2.5) * 0.12;
           }
           const i = (y * w + x) * 4;
-          pixels.data[i] = (62 + worn * 36) * grain;
-          pixels.data[i+1] = (114 - worn * 20) * grain;
-          pixels.data[i+2] = (44 + worn * 14) * grain;
+          pixels.data[i] = (53 + worn * 47) * grain;
+          pixels.data[i+1] = (112 - worn * 19) * grain;
+          pixels.data[i+2] = (54 + worn * 12) * grain;
           pixels.data[i+3] = 255;
         }
       }
@@ -123,6 +124,25 @@
     });
     const grass = paint(0xffffff);
     grass.map = turf;
+    // 경기장 도색과 별도로 2m마다 잎의 방향과 명암이 반복되는 미세 요철을 더한다.
+    const blades = texture(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = "#a0a0a0"; ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 25000; i++) {
+        const x = Math.random()*w, y = Math.random()*h;
+        const light = 55 + Math.floor(195*Math.random());
+        ctx.strokeStyle = "rgb(" + light + "," + light + "," + light + ")";
+        ctx.lineWidth = .7 + Math.random()*1.6;
+        ctx.beginPath(); ctx.moveTo(x, y);
+        ctx.lineTo(x + (Math.random()-.45)*9, y + Math.random()*8);
+        ctx.stroke();
+      }
+    });
+    blades.wrapS = blades.wrapT = T.RepeatWrapping;
+    blades.colorSpace = T.NoColorSpace;
+    blades.repeat.set(60, 40);
+    grass.bumpMap = grass.aoMap = blades;
+    grass.aoMapIntensity = .55;
+    grass.bumpScale = .002;
     const pitch = mesh(plane, grass, 0,0,0,120,80,1);
     pitch.rotation.x = -Math.PI/2;
     pitch.receiveShadow = true;
@@ -137,7 +157,7 @@
     crowdMap.colorSpace = T.SRGBColorSpace;
     crowdMap.wrapS = T.RepeatWrapping;
     crowdMap.repeat.x = 4;
-    const tiers = basic({map:crowdMap, color:0xd2d9db,side:T.DoubleSide});
+    const tiers = basic({map:crowdMap, color:0x9faeba,side:T.DoubleSide});
     const ads = basic({map:boards});
     const lamp = basic({color:0xfff9d8});
     const stands = [];
@@ -653,7 +673,7 @@
     }
     // 날씨·시간대: 밤은 어두운 하늘에 조명탑 빛(위에서 비추는 흰 빛), 비는 흐린 하늘·젖은 잔디·빗줄기
     const ATMOS = {
-      day:   { bg: 0xbacbd6, fog: 0xb2c4cd, exp: 1.18, sky: 0xfff6ea, ground: 0x6f8a6a, hemi: 1.55, sunColor: 0xffe5bd, sun: 2.6, rim: 0.75, sunPos: [-36, 57, 29] },
+      day:   { bg: 0xbacbd6, fog: 0xb2c4cd, exp: 1.08, sky: 0xe4efff, ground: 0x948878, hemi: 1.42, sunColor: 0xfff0db, sun: 2.75, rim: 1.04, sunPos: [-36, 57, 29] },
       night: { bg: 0x09111d, fog: 0x0c1522, exp: 1.08, sky: 0xc7d6ff, ground: 0x26332a, hemi: 0.75, sunColor: 0xf3f6ff, sun: 2.5, rim: 1.15, sunPos: [6, 72, 10] },
     };
     const RAIN = 1400;
@@ -1041,10 +1061,10 @@
           const base = kitMaterial(kit, plain, sponsor);
           base.map.wrapS = T.RepeatWrapping; // 뒤쪽 이음매에서 u가 1을 넘는다
           base.map.needsUpdate = true;
-          const shirt = withEnv(own(new T.MeshStandardMaterial({ map: base.map, roughness: 0.78, normalMap: fabricNormal, normalScale: new T.Vector2(0.35, 0.35) })), 0.35);
+          const shirt = withEnv(own(new T.MeshStandardMaterial({ map: base.map, roughness: 0.78, normalMap: fabricNormal, normalScale: new T.Vector2(.13, .13) })), 0.35);
           kitCache.set(key, {
             shirt,
-            shorts: withEnv(own(new T.MeshStandardMaterial({ map: shortsTexture(kit), roughness: 0.7, normalMap: fabricNormal, normalScale: new T.Vector2(0.3, 0.3) })), 0.4),
+            shorts: withEnv(own(new T.MeshStandardMaterial({ map: shortsTexture(kit), roughness: 0.7, normalMap: fabricNormal, normalScale: new T.Vector2(.11, .11) })), 0.4),
             boot: footballBoot(bootColor),
             sole: tinted("White", "#e5e7e2", 0.6),
             socks: own(new T.MeshStandardMaterial({ map: sockTexture(kit), roughness: 0.9 })),
@@ -1119,7 +1139,7 @@
         });
         tex.colorSpace = T.NoColorSpace;
         tex.wrapS = tex.wrapT = T.RepeatWrapping;
-        tex.repeat.set(26, 10);
+        tex.repeat.set(36, 18);
         return tex;
       })();
       // 눈 텍스처 (u: 코 쪽 0 → 바깥 1, v: 아래 0 → 위 1): 흰자 · 홍채 · 동공 · 반사광 · 윗눈꺼풀 그늘과 속눈썹 선
@@ -1131,11 +1151,11 @@
           const sh = c.createRadialGradient(w * 0.45, h * 0.55, h * 0.2, w * 0.45, h * 0.55, w * 0.6);
           sh.addColorStop(0, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(120,80,70,0.55)");
           c.fillStyle = sh; c.fillRect(0, 0, w, h);
-          const ix = w * 0.51, iy = h * 0.51, ir = h * 0.50;
+          const ix = w * 0.48, iy = h * 0.40, ir = h * 0.54;
           const ig = c.createRadialGradient(ix, iy, ir * 0.2, ix, iy, ir);
           ig.addColorStop(0, iris); ig.addColorStop(0.85, iris); ig.addColorStop(1, "#140d09");
           c.fillStyle = ig; c.beginPath(); c.arc(ix, iy, ir, 0, Math.PI * 2); c.fill();
-          c.fillStyle = "#070504"; c.beginPath(); c.arc(ix, iy, ir * 0.42, 0, Math.PI * 2); c.fill();
+          c.fillStyle = "#070504"; c.beginPath(); c.arc(ix, iy, ir * 0.49, 0, Math.PI * 2); c.fill();
           c.fillStyle = "rgba(255,255,255,0.9)"; c.beginPath(); c.arc(ix + ir * 0.35, iy - ir * 0.35, ir * 0.16, 0, Math.PI * 2); c.fill();
           const lid = c.createLinearGradient(0, 0, 0, h * 0.45);
           lid.addColorStop(0, "rgba(30,18,14,0.95)"); lid.addColorStop(0.35, "rgba(60,38,30,0.5)"); lid.addColorStop(1, "rgba(60,38,30,0)");
@@ -1146,10 +1166,19 @@
         return map;
       }
       // 머리카락 결 (머리색에 곱해짐)
-      const hairTex = texture(256, 256, (c, w, h) => {
-        c.fillStyle = "#ffffff"; c.fillRect(0, 0, w, h);
-        for (let x = 0; x < w; x += 1) { const g = 150 + Math.random() * 105; c.fillStyle = `rgba(${g},${g},${g},0.55)`; c.fillRect(x, 0, 1, h); }
-        for (let i = 0; i < 1400; i++) { c.fillStyle = "rgba(40,30,25,0.18)"; c.fillRect(Math.random() * w, Math.random() * h, 1, 6 + Math.random() * 18); }
+      const hairTex = texture(512, 256, (c, w, h) => {
+        c.fillStyle = "#aeaeae"; c.fillRect(0, 0, w, h);
+        // 두피 경계는 잔털 사이로 이마가 드러나도록 가닥별로 시작점을 달리한다.
+        c.clearRect(0, h - 17, w, 17);
+        for (let i = 0; i < 1800; i++) {
+          const x = Math.random() * w, sweep = 27 * Math.sin(2 * Math.PI * x / w);
+          const g = Math.floor(60 + 195 * Math.random());
+          c.strokeStyle = "rgba(" + g + "," + g + "," + g + ",.85)";
+          c.lineWidth = .65 + Math.random();
+          c.beginPath(); c.moveTo(x, h - Math.random() * 19);
+          c.quadraticCurveTo(x + sweep, h*.47, x + sweep * .72, 0);
+          c.stroke();
+        }
       });
       hairTex.wrapS = T.RepeatWrapping;
       const browAlpha = texture(128, 32, (c, w, h) => {
@@ -1162,6 +1191,18 @@
           }
         }
       });
+      // 피부의 잔결을 따라 맺히는 작은 반사광을 선수들이 공유한다.
+      const pores = texture(256, 256, (c, w, h) => {
+        const pixels = c.createImageData(w, h);
+        for (let i = 0; i < pixels.data.length; i += 4) {
+          pixels.data[i+1] = Math.random() < .035 ? 130 : 220 + Math.random()*35;
+          pixels.data[i+3] = 255;
+        }
+        c.putImageData(pixels, 0, 0);
+      });
+      pores.colorSpace = T.NoColorSpace;
+      pores.wrapS = pores.wrapT = T.RepeatWrapping;
+      pores.repeat.set(8, 8);
       const commits = [];
       // 발 뼈의 +Y가 발끝을 향한다. 디딤발은 잔디와 평행하게 하고 발끝만 조금 바깥으로 연다.
       const sole = {};
@@ -1176,15 +1217,22 @@
         const jersey = official ? mats.shirt : printShirt(mats.shirt, kit, p);
         // 피부의 원래 혈색을 유지한 채 선수별 피부색에 맞춰 밝기와 색조를 조절한다.
         const tint = new T.Color(p.skin);
-        tint.r = .135 + tint.r * 1.04;
-        tint.g = .152 + tint.g * 1.46;
-        tint.b = .186 + tint.b * 2.15;
-        const skin = withEnv(tinted("PlayerSkin", tint, .58), .34);
-        skin.normalScale.set(.32, -.32);
+        tint.r = .10 + tint.r * 1.02;
+        tint.g = .095 + tint.g * 1.50;
+        tint.b = .088 + tint.b * 2.45;
+        const skin = withEnv(tinted("PlayerSkin", tint, .53), .45);
+        skin.normalScale.set(.41, -.41);
+        skin.roughnessMap = pores;
         const hair = withEnv(tinted("Hair", p.hair, 0.6), 0.5);
         hair.map = hairTex;
+        hair.color.lerp(new T.Color(0x392a22), .21);
+        hair.alphaTest = .6;
+        hair.bumpMap = hairTex;
+        hair.bumpScale = .0018;
         const brow = own(hair.clone());
         brow.map = browAlpha;
+        brow.bumpMap = null;
+        brow.alphaTest = .12;
         brow.transparent = true;
         brow.depthWrite = false;
         const iris = ["#4a2f1f", "#3b2618", "#5b3a22", "#2f4a5a", "#4d5a3a"][(p.slotIdx * 3 + (p.team === "home" ? 0 : 2)) % 5];
@@ -1193,11 +1241,17 @@
         // 사용하지 않는 두 얼굴은 복제본에서만 떼어 관절 갱신과 그림자 계산에서 제외한다.
         const head = p.team === "ref" ? 0 : (p.slotIdx * 5 + (p.team === "home" ? 0 : 1)) % 3;
         ["Head_A", "Head_B", "Head_C"].forEach((n, i) => { const h = model.getObjectByName(n); if (h && i !== head) h.removeFromParent(); });
+        const detail = [], lids = [], features = [];
         model.traverse((o) => {
           if (!o.isMesh) return;
           o.castShadow = true;
           o.frustumCulled = false;
           const n = o.material.name;
+          if (n === "Eye" || n === "Eyebrows") features.push(o);
+          if (n === "Hair" || n === "PlayerSkin" || n === "LightBlue" || n === "LightBrown") {
+            detail.push({ mesh: o, near: o.geometry, far: distantGeometry(o, n) });
+          }
+          if (o.geometry.morphAttributes.position) lids.push(o);
           o.material = n === "LightBrown" ? jersey : n === "LightBlue" ? mats.shorts : n === "Red_Dark" ? mats.boot
             : n === "White" ? mats.sole : n === "Eye" ? eyes : n === "PlayerSkin" ? skin : n === "Hair" ? hair : n === "Eyebrows" ? brow : o.material;
         });
@@ -1212,8 +1266,12 @@
         };
         // 머리와 상체 크기에 작은 개인차를 둔다. 균일한 배율로 자식 관절의 회전축을 유지한다.
         const build = ((p.slotIdx * 3 + (p.team === "home" ? 1 : 2)) % 5) - 2;
-        bones.head.scale.setScalar(1 + build * .009);
-        bones.spine[2].scale.multiplyScalar(1 + build * .014);
+        // 키는 모델 전체에, 상체 발달 정도는 가슴과 팔에만 적용한다.
+        const height = official ? 1 : p.role === "GK" ? 1.047 : 1 + ((p.slotIdx * 5 + head) % 7 - 3) * .013;
+        model.scale.setScalar(height);
+        bones.head.scale.multiplyScalar(1 - build * .013);
+        bones.spine[2].scale.multiplyScalar(1 + build * .024);
+        for (const side of [1, -1]) bones.upArm[side].scale.multiplyScalar(1 + build * .009);
         // 양말: 정강이 뼈를 따라 무릎 아래부터 발목까지
         for (const s of [1, -1]) {
           const sock = new T.Mesh(sockGeo, mats.socks);
@@ -1261,7 +1319,7 @@
           // 덧입히는 뼈의 클립 자세를 저장해 둔다 (driveSkinned 참고)
           const posed = [bones.head, bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k], bones.wrist[k]]).filter(Boolean)]
             .filter(Boolean).map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone() }));
-          fig.sk = { model, mixer, actions, special, bones, shinLen, posed, phase: 0, plant: new T.Vector3(), sole };
+          fig.sk = { model, detail, lids, features, far: false, mixer, actions, special, bones, shinLen, posed, phase: 0, plant: new T.Vector3(), sole };
           p.__skinned = true;
           if (fig.number) fig.number.visible = false;
         });
@@ -1272,7 +1330,6 @@
     // 뼈 하나를 세계 좌표의 목표 방향(dir)으로 돌린다. 뼈는 자기 +Y 방향으로 뻗어 있다. w는 섞는 비율.
     function aimBone(bone, dir, w) {
       if (!bone || w <= 0) return;
-      bone.updateWorldMatrix(true, false);
       bone.getWorldQuaternion(_q1);
       _v3.copy(UP).applyQuaternion(_q1);
       _q2.setFromUnitVectors(_v3, _v1.copy(dir).normalize());
@@ -1280,7 +1337,7 @@
       bone.parent.getWorldQuaternion(_q3).invert();
       _q3.multiply(_q2);                         // 부모 기준 회전
       bone.quaternion.slerp(_q3, w);
-      bone.updateMatrixWorld(true);
+      // 다음 관절의 세계 좌표 조회 시 부모까지 갱신된다. 손가락까지 매번 순회하지 않는다.
     }
 
     // 터치와 디딤발이 같은 다리 길이를 사용한다. 목표는 _w 밖에 두고, 발 회전은 호출부에서 정한다.
@@ -1325,11 +1382,10 @@
         + .12 * Math.abs(p.lean || 0) + .045 * (p.jockey || 0);
       // 양쪽 엉덩이의 평균 높이를 기준으로 착지 때 낮아지고 발을 뗀 뒤 올라간다.
       const hips = s.bones.upLeg;
-      const height = (hips[1].matrixWorld.elements[13] + hips[-1].matrixWorld.elements[13]) * .5;
+      const height = (hips[1].getWorldPosition(_v1).y + hips[-1].getWorldPosition(_v2).y) * .5;
       const bounce = Math.cos(4 * Math.PI * (s.phase - land - .11));
       const pelvis = .881 - .031 * run - (.014 + .029 * run) * bounce - flex;
-      s.bones.body.position.y += (pelvis - height) * weight;
-      s.bones.body.updateMatrixWorld(true);
+      s.bones.body.position.y += (pelvis - height / s.model.scale.y) * weight;
       for (const side of [1, -1]) {
         const phase = (s.phase + (side === 1 ? 1 : 1.5) - land) % 1;
         let forward = front - length * phase;
@@ -1422,7 +1478,6 @@
       for (const r of s.posed) { r.b.position.copy(r.p); r.b.quaternion.copy(r.q); }
       s.mixer.update(dt);
       for (const r of s.posed) { r.p.copy(r.b.position); r.q.copy(r.b.quaternion); }
-      s.model.updateMatrixWorld(true);
 
       const wLeg = fig.wLeg || 0, wArm = fig.wArm || 0, wSpine = fig.wSpine || 0;
       // 가속할 때 몸을 덮고 감속할 때 세운다. 회전 안쪽으로 기울며 시선이 먼저 돌아간다.
@@ -1433,15 +1488,28 @@
       const jogging = T.MathUtils.smoothstep(speed, 1.8, 3.7);
       const upright = (.16 * jogging + .13 * sprintMix) * forwardW;
       const twist = fig.kickTwist * keep;
+      // 골반이 앞으로 나온 쪽의 어깨는 뒤로 보낸다. 급제동과 방향 전환 때는 팔로 균형을 잡는다.
+      const step = Math.PI * 2 * s.phase;
+      const counter = forwardW * jogging * (.09 + .055*sprintMix) * Math.cos(step - .22);
+      const brace = free * T.MathUtils.smoothstep(-(p.acceleration || 0), 3, 21);
+      const ready = (1 - move) * free;
+      const breath = Math.sin(2.6 * game.time + p.slotIdx);
+      const settle = ready * (.085 + .012*breath);
       for (const sp of s.bones.spine) {
-        sp.rotateX((drive - upright) / 3);
+        sp.rotateX((drive - upright + settle) / 3);
         sp.rotateZ(-bank / 3);
-        sp.rotateY((twist + bank * 0.55) / 3);
+        sp.rotateY((twist + bank * .55 + counter) / 3);
       }
       const gaze = game.ball.owner === p ? bank * .9 : fig.neck.rotation.y * .68;
-      s.bones.head.rotateY((gaze * free - twist * 0.55) + bank * 0.45);
+      s.bones.head.rotateY((gaze * free - twist * 0.55) + bank * .45 - counter * .8);
       s.bones.head.rotateX((fig.neck.rotation.x * 0.7) * free - drive * 0.55 + upright * .32);
       s.bones.head.rotateZ(bank * 0.65);
+      // 이동 클립마다 다른 고개 숙임을 보정한다. 시선은 앞을 향하고 공이 가까울 때만 아래로 간다.
+      const lookDir = _v1.set(0, 0, 1).applyQuaternion(s.bones.head.getWorldQuaternion(_q1));
+      const dip = game.ball.owner === p ? .095 + .13 * (fig.tapW || 0)
+        : Math.atan2(1.58 - game.ball.z, Math.max(5, Math.hypot(game.ball.x-p.x, game.ball.y-p.y)));
+      const pitchError = Math.asin(Math.max(-1, Math.min(1, lookDir.y))) + dip;
+      s.bones.head.rotateX(Math.max(-.38, Math.min(.38, pitchError)) * free * .85);
 
       // ── 팔 흔들기 ──
       // 모션 캡처 팔은 이 모형에 옮겨 붙이면 팔꿈치가 옆으로 벌어지고 손이 배 앞에 머물러 어색하다.
@@ -1455,19 +1523,19 @@
         const walkAmp = .03 + .35 * Math.min(1, sp / 1.8);
         let amp = walkAmp * (1 - run) + run * (0.7 + 0.3 * spr);
         amp *= 1 - 0.7 * Math.min(1, p.backward || 0); // 뒷걸음은 팔을 덜 흔든다
-        const bend = .28 + run * .79 + spr * .19 + (fig.rcv || 0) * 0.25; // 팔꿈치: 서기 12° · 조깅 60° · 질주 75°
-        const abd = 0.12 + (game.ball.owner === p ? 0.06 : 0) + (p.jockey || 0) * 0.45 + (fig.rcv || 0) * 0.18; // 팔을 옆으로 벌리는 정도
-        const cyc = Math.cos(Math.PI * 2 * s.phase);
+        const bend = .28 + .19*ready + run * .79 + spr * .19 + (fig.rcv || 0) * 0.25; // 팔꿈치: 서기 12° · 조깅 60° · 질주 75°
+        const abd = .14 + brace * .3 + ready * .045 + (game.ball.owner === p ? 0.06 : 0) + (p.jockey || 0) * 0.45 + (fig.rcv || 0) * 0.18; // 팔을 옆으로 벌리는 정도
+        const cyc = Math.cos(step - .10*run);
         // 팔의 기준은 상체: 달릴 때 몸을 앞으로 숙이면 팔도 같이 기운다.
         const chest = s.bones.spine[s.bones.spine.length - 1] || s.bones.body;
         const upB = _aN.copy(UP).applyQuaternion(chest.getWorldQuaternion(_q1));
-        const left = _aS.set(Math.cos(fig.yaw + twist), 0, -Math.sin(fig.yaw + twist));
+        const left = _aS.set(Math.cos(fig.yaw + twist + counter), 0, -Math.sin(fig.yaw + twist + counter));
         const fwd = _aF.crossVectors(left, upB).normalize(); // 상체 기준 앞 (몸을 숙인 만큼 아래로)
         const upT = _aU.crossVectors(fwd, left).normalize(); // 상체 위
         const upX = upT.x, upY = upT.y, upZ = upT.z;
         for (const sg of [1, -1]) {
           // 앞으로보다 뒤로 조금 더 흔든다
-          const swing = -sg * cyc, th = amp * swing * (swing < 0 ? 1.15 : 0.9) + 0.05 * run + (fig.rcv || 0) * 0.12 + (sp < 0.25 ? 0.03 * Math.sin(game.time * 1.7 + sg) : 0);
+          const swing = -sg * cyc, th = amp * swing * (swing < 0 ? 1.15 : 0.9) + .08 * run + .15 * brace + .055 * ready + (fig.rcv || 0) * 0.12 + (sp < 0.25 ? 0.03 * Math.sin(game.time * 1.7 + sg) : 0);
           const spread = abd + Math.max(0, -sg * bank) * 1.35;
           const ca = Math.cos(spread), sa = Math.sin(spread);
           const dUp = _aU.set(-upX * Math.cos(th) * ca, -upY * Math.cos(th) * ca, -upZ * Math.cos(th) * ca).addScaledVector(fwd, Math.sin(th) * ca).addScaledVector(left, sg * sa);
@@ -1477,7 +1545,7 @@
           aimBone(s.bones.upArm[sg], dUp, wProc);
           aimBone(s.bones.lowArm[sg], dLow, wProc);
           // 손목: 모션 캡처의 꺾인 손목(손이 앞으로 90°)을 그대로 두면 팔이 배 앞으로 나온 것처럼 보인다 → 손을 아래팔과 나란히
-          if (s.bones.wrist[sg]) aimBone(s.bones.wrist[sg], dLow, wProc);
+          if (s.bones.wrist[sg]) aimBone(s.bones.wrist[sg], dLow.addScaledVector(left, -.095*sg*run), wProc);
         }
       }
       const strideW = forwardW * move;
@@ -1543,7 +1611,6 @@
         const drop = _v3.subVectors(_v2, rest).multiplyScalar(w);
         const bw = s.bones.body.getWorldPosition(_w[0]).add(drop);
         s.bones.body.position.copy(s.bones.body.parent.worldToLocal(bw));
-        s.bones.body.updateMatrixWorld(true);
       }
       if (wSpine > 0) {
         const up = fig.body.localToWorld(_v2.set(0, 0.5, 0)).sub(fig.body.getWorldPosition(_v3));
@@ -1626,6 +1693,26 @@
     }
     loadSkinned();
     if (TEST_MODE) { game._figs = figures; game._renderFrame = render; }
+
+    // 화면에서 차지하는 크기에 맞춰 얼굴·머리·팔다리·옷의 삼각형 수를 줄인다.
+    // 경계에 여유를 둬서 카메라가 조금 움직일 때마다 해상도가 바뀌지 않게 한다.
+    function playerDetail() {
+      const focal = .5 * viewH / Math.tan(camera.fov * Math.PI / 360);
+      for (const { sk, p } of figures) {
+        if (!sk?.model.visible) continue;
+        const pixels = 1.8 * sk.model.scale.y * focal / Math.max(1, camera.position.distanceTo(sk.model.position));
+        const far = p !== game.controlled && pixels < (sk.far ? 105 : 86);
+        if (far !== sk.far) {
+          sk.far = far;
+          for (const mesh of sk.features) mesh.visible = !far;
+          for (const part of sk.detail) part.mesh.geometry = far ? part.far : part.near;
+        }
+        // 주기는 선수마다 다르고 경기 시계가 멈추면 표정도 멈춘다.
+        const phase = (game.time + p.slotIdx * .73 + (p.team === "home" ? 0 : 1.3)) % (3.6 + (p.slotIdx % 5) * .39);
+        const blink = far ? 0 : 1 - T.MathUtils.smoothstep(Math.abs(phase - 1), .013, .096);
+        for (const lid of sk.lids) lid.morphTargetInfluences[0] = blink;
+      }
+    }
 
     function render() {
       adaptQuality();
@@ -2001,6 +2088,7 @@
       updatePath();
       rippleNets();
       aimCamera(elapsed, first);
+      playerDetail();
       renderer.render(scene,camera);
     }
     return {

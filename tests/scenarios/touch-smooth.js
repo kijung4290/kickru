@@ -7,7 +7,14 @@
   const g = window.__KICKRU_ARCADE__._testGame();
   const frame = () => new Promise((r) => requestAnimationFrame(r));
   const key = (type, code) => window.dispatchEvent(new KeyboardEvent(type, { code, key: code, bubbles: true }));
-  const w = async (ms, f) => { const t = performance.now(); while (performance.now() - t < ms) { await frame(); f && f(); } };
+  // 경기 루프가 쓰는 브라우저 프레임 시각으로 측정한다. 그리기 종료 시각은 GPU 대기 시간에 따라 흔들린다.
+  const w = async (ms, f) => {
+    const start = performance.now();
+    while (performance.now() - start < ms) {
+      const stamp = await frame();
+      if (f) f(stamp);
+    }
+  };
   g.introT = 0;
   await w(1500);
   const p = g.controlled;
@@ -16,12 +23,12 @@
   const baseSpeed = p.speed;
   const rises = [], styles = new Set();
   let maxRate = 0, prevT = 0, prevW = null, prevNow = 0;
-  const probe = () => {
+  const probe = (now) => {
     if (p.tapT > prevT + 1e-4 && g.ball.owner === p && p.tapType !== "trap") { rises.push(p.tapDur * (p.tapHit || 0.45)); styles.add(p.tapStyle || p.tapType); }
     prevT = p.tapT || 0;
     const tf = fig?.tapF;
     if (tf) {
-      const cur = [tf[1].w, tf[-1].w], now = performance.now();
+      const cur = [tf[1].w, tf[-1].w];
       if (prevW && now > prevNow) maxRate = Math.max(maxRate, Math.max(Math.abs(cur[0] - prevW[0]), Math.abs(cur[1] - prevW[1])) / ((now - prevNow) / 1000));
       prevW = cur; prevNow = now;
     }

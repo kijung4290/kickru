@@ -16,8 +16,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 장면마다 통과 조건 (r = 장면이 돌려준 값)
 const CHECKS = {
-  "player-model": (r) => [r.ready === 22 && r.variants === 3 && !r.errs.length,
-    `새 인체·피부·헤어 적용 ${r.ready}/22명, 얼굴 ${r.variants}종, 오류 ${r.errs.length}개`],
+  "player-model": (r) => [r.ready === 22 && r.variants === 3 && r.heights >= 5 && r.blink && r.lod && r.ratio < .65 && !r.errs.length,
+    `새 인체·피부·헤어 적용 ${r.ready}/22명, 얼굴 ${r.variants}종, 키 ${r.heights}종, 눈 깜빡임 ${r.blink}, 거리별 전환 ${r.lod}, 원거리 피부·헤어·옷 삼각형 ${Math.round(r.ratio*100)}%, 오류 ${r.errs.length}개`],
   "smoke-match": (r) => [r.errs.length === 0, `오류 ${r.errs.length}개, 경기 ${r.min}분 진행, 선수 ${r.players}명`],
   "pass-assist": (r) => [r.pct >= 85, `사용자 패스 성공률 ${r.pct}% (${r.ok}/${r.tries}) — 기준 85% 이상`],
   "dribble-contact": (r) => [r.median <= 0.25 && r.lost === 0, `터치 순간 발목–공 거리 중앙값 ${r.median}m (기준 0.25m 이하), 드리블 중 소유 잃음 ${r.lost}번`],

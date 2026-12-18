@@ -13,3 +13,5 @@ https://creativecommons.org/publicdomain/zero/1.0/
 
 새 얼굴과 팔다리의 관절 가중치를 경기 모션에 맞추고 눈, 눈썹과 헤어를 새로 제작했다.
 기존 Quaternius 유니폼, 축구화, 뼈대, 동작의 출처는 LICENSE-Quaternius.txt에 있다.
+
+직접 플레이 개선판에서는 위 모델을 바탕으로 턱선, 광대, 팔과 다리의 형태와 피부 음영을 조정하고 두피 위의 머리카락 묶음을 다시 제작했다.
