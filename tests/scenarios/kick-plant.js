@@ -43,6 +43,21 @@
     p.kickAnim = 0;
     g._renderFrame();
   }
+  // 달리며 슛을 찬 후 첫 디딤점에서 멀어져도 지지하는 발이 잔디 안으로 들어가지 않는다.
+  let lowest = Infinity;
+  for (const sign of [1, -1]) {
+    Object.assign(p, { x: start, foot: sign, kickType: "shot", kickAnim: .5, moving: 6, vx: 6, vy: 0 });
+    g._renderFrame();
+    for (let i = 1; i <= 9; i++) {
+      p.x += .15;
+      p.kickAnim = .5 - i * .05;
+      p.moving = p.vx = Math.max(0, 6 - i);
+      p.gaitPhase = i / 10;
+      g.time += .05;
+      g._renderFrame();
+      lowest = Math.min(lowest, pos(s.bones.foot[-sign]).y);
+    }
+  }
   const max = key => Math.max(...results.map(r => Math.abs(r[key])));
-  return { slide: max("slide"), height: max("soleY"), gap: max("gap"), drift: max("drift"), end: max("end") };
+  return { lowest, slide: max("slide"), height: max("soleY"), gap: max("gap"), drift: max("drift"), end: max("end") };
 })()

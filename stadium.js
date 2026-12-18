@@ -1077,8 +1077,8 @@
       }
       const sockGeo = lathe([
         // 무릎 아래 밴드, 종아리 근육과 발목까지 한 메시로 잇는다. 정강이 축은 아래가 +Y다.
-        [.018,-.151],[.045,-.15],[.055,-.146],[.056,-.125],[.055,-.12],[.061,-.067],
-        [.058,-.025],[.051,.036],[.043,.098],[.044,.112],[.042,.119],[.043,.15],
+        [.024,-.158],[.052,-.154],[.058,-.15],[.059,-.127],[.057,-.12],[.063,-.067],
+        [.059,-.025],[.053,.036],[.049,.098],[.05,.112],[.047,.119],[.045,.15],
       ], 16);
       // 선수 재질에만 쓰는 반사광: 하늘·조명탑·관중석·잔디 색을 흐리게 담은 환경맵
       const envMap = (() => {
@@ -1308,6 +1308,51 @@
       _q2.setFromUnitVectors(shinOld.normalize(), shinNew).multiply(foot.getWorldQuaternion(_q3));
     }
 
+    // 지지 구간에는 발목을 이동 거리만큼 뒤로 보낸다. 발을 뗀 뒤에는
+    // 뒤꿈치를 접었다가 무릎을 앞으로 내며 다음 착지로 잇는다.
+    const strideEuler = new T.Euler(0, 0, 0, "YXZ");
+    function strideFeet(fig, length, run, sprint, weight) {
+      const s = fig.sk, p = fig.p;
+      const smooth = T.MathUtils.smoothstep;
+      const heading = Math.atan2(p.vy, p.vx);
+      const dx = Math.cos(heading), dz = -Math.sin(heading);
+      const front = .28 + .05 * run;
+      const support = (.69 + .10 * run + .06 * sprint) / length;
+      const land = .05 + .025 * run;
+      const back = front - length * support;
+      const lift = .09 + .19 * run + .14 * sprint;
+      const flex = .06 * Math.min(1, Math.abs(p.acceleration || 0) / 20)
+        + .12 * Math.abs(p.lean || 0) + .045 * (p.jockey || 0);
+      // 양쪽 엉덩이의 평균 높이를 기준으로 착지 때 낮아지고 발을 뗀 뒤 올라간다.
+      const hips = s.bones.upLeg;
+      const height = (hips[1].matrixWorld.elements[13] + hips[-1].matrixWorld.elements[13]) * .5;
+      const bounce = Math.cos(4 * Math.PI * (s.phase - land - .11));
+      const pelvis = .881 - .031 * run - (.014 + .029 * run) * bounce - flex;
+      s.bones.body.position.y += (pelvis - height) * weight;
+      s.bones.body.updateMatrixWorld(true);
+      for (const side of [1, -1]) {
+        const phase = (s.phase + (side === 1 ? 1 : 1.5) - land) % 1;
+        let forward = front - length * phase;
+        let rise = 0;
+        let pitch = (.46 + .23 * run) * smooth(phase / support, .57, 1);
+        if (phase > support) {
+          const u = (phase - support) / (1 - support);
+          // 양 끝의 속도를 지지 구간과 맞춘 3차 보간. 뒤꿈치는 회수 초반에 가장 높다.
+          forward = back + (front - back) * smooth(u, 0, 1)
+            - length * (1 - support) * u * (1 - u) * (1 - 2 * u);
+          rise = lift * Math.sin(Math.PI * u) ** 2 * (1.25 - .6 * u);
+          pitch = pitch * (1 - smooth(u, .20, .85)) - .15 * Math.sin(Math.PI * smooth(u, .62, 1));
+        }
+        const width = side * (.12 - .033 * run + .045 * (p.jockey || 0));
+        const y = .028 + rise + Math.sin(pitch) * (pitch > 0 ? .202 : -.064);
+        const target = _tapT.set(p.x + dx * forward + dz * width, y, -p.y + dz * forward - dx * width);
+        reachAnkle(s, side, target, _w[3].set(dx, 0, dz), weight);
+        const yaw = heading + Math.PI / 2 - fig.yaw + side * (.095 - .05 * run);
+        _tapQ.setFromEuler(strideEuler.set(Math.PI / 2 + pitch, yaw, 0));
+        s.bones.foot[side].quaternion.slerp(_tapQ, weight);
+      }
+    }
+
     // 매 프레임: 동작 클립을 속도·방향에 맞춰 섞고, 특수 동작이면 기본 인형 관절 방향에 맞춘다.
     function driveSkinned(fig, dt) {
       const s = fig.sk, p = fig.p;
@@ -1318,7 +1363,7 @@
       s.model.position.copy(fig.root.position); // 점프·오버헤드킥 높이 포함
       s.model.rotation.set(0, fig.root.rotation.y, 0);
       // 몸 기준 이동 방향: 앞으로 달리기·뒷걸음·옆걸음
-      const h = p.heading, speed = p.moving || 0;
+      const h = fig.yaw - Math.PI / 2, speed = p.moving || 0;
       const along = (p.vx * Math.cos(h) + p.vy * Math.sin(h)) || 0;
       const side = (-p.vx * Math.sin(h) + p.vy * Math.cos(h)) || 0;
       const move = Math.min(1, speed / 0.6);
@@ -1341,11 +1386,7 @@
       A.back.setEffectiveWeight((runW * backShare + walkW * backShare * 0.7) * keep);
       A.left.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side > 0 ? 1 : 0) * keep);
       A.right.setEffectiveWeight((runW + walkW * 0.5) * sideShare * (side < 0 ? 1 : 0) * keep);
-      // 앞으로 걷기·조깅·질주는 실제 속도로 한 걸음 주기를 돌린다 → 땅에 닿은 발이 미끄러지지 않는다.
-      // 한 주기에 나아가는 거리(모션 캡처 클립의 발 움직임으로 잰 값): 걷기 1.45m · 조깅 4.0m · 질주 5.2m
-      // (서 있을 때 가중치가 0이어도 0으로 나누지 않도록 걷기 값을 기본으로 둔다)
-      const wSum = walkW + runW;
-      const cycleLen = wSum > 1e-3 ? (walkW * 1.45 + runW * (4.0 + 1.2 * sprintMix)) / wSum : 1.45;
+      const cycleLen = window.KickruArcadeData.gaitCycleLen(speed);
       // 걸음 박자는 경기 쪽(p.gaitPhase)과 같게 써서 드리블 터치가 발이 뻗는 순간에 맞는다.
       s.phase = Number.isFinite(p.gaitPhase) ? p.gaitPhase : (s.phase + dt * Math.max(speed, 0.4) / cycleLen) % 1;
       if (!Number.isFinite(s.phase)) s.phase = 0;
@@ -1388,30 +1429,33 @@
       const free = keep * (1 - Math.max(wSpine, wLeg));
       const bank = (p.lean || 0) * free;
       const drive = Math.max(-0.13, Math.min(0.16, (p.acceleration || 0) * 0.009)) * free;
+      const forwardW = free * T.MathUtils.smoothstep(along / Math.max(.1, speed), .45, .94);
+      const jogging = T.MathUtils.smoothstep(speed, 1.8, 3.7);
+      const upright = (.16 * jogging + .13 * sprintMix) * forwardW;
       const twist = fig.kickTwist * keep;
       for (const sp of s.bones.spine) {
-        sp.rotateX(drive / 3);
+        sp.rotateX((drive - upright) / 3);
         sp.rotateZ(-bank / 3);
         sp.rotateY((twist + bank * 0.55) / 3);
       }
-      const gaze = game.ball.owner === p ? 0 : fig.neck.rotation.y * 0.68;
+      const gaze = game.ball.owner === p ? bank * .9 : fig.neck.rotation.y * .68;
       s.bones.head.rotateY((gaze * free - twist * 0.55) + bank * 0.45);
-      s.bones.head.rotateX((fig.neck.rotation.x * 0.7) * free - drive * 0.55);
+      s.bones.head.rotateX((fig.neck.rotation.x * 0.7) * free - drive * 0.55 + upright * .32);
       s.bones.head.rotateZ(bank * 0.65);
 
       // ── 팔 흔들기 ──
       // 모션 캡처 팔은 이 모형에 옮겨 붙이면 팔꿈치가 옆으로 벌어지고 손이 배 앞에 머물러 어색하다.
       // 그래서 걸음 박자(s.phase: 0이면 왼발, 0.5면 오른발이 앞)에 맞춰 팔을 직접 흔든다:
-      //  같은 쪽 다리와 반대로 앞뒤로(왼발이 앞이면 오른팔이 앞), 빠를수록 크게 흔들고 팔꿈치를 더 굽힌다 (서기 12° → 조깅 85° → 질주 90°).
+      //  같은 쪽 다리와 반대로 앞뒤로(왼발이 앞이면 오른팔이 앞), 빠를수록 크게 흔들고 팔꿈치를 더 굽힌다.
       //  팔꿈치는 몸 가까이, 달릴 때 손은 몸 앞 가운데 쪽으로 살짝 모인다. 특수 동작(킥·태클·세리머니·골키퍼 등)은 기본 인형 팔(wArm)이 덮는다.
       const wProc = 1 - Math.min(1, wArm);
       if (wProc > 0.01 && s.bones.upArm[1] && s.bones.lowArm[1]) {
         const sp = p.moving || 0;
         const run = Math.min(1, Math.max(0, (sp - 1.6) / 3.4)), spr = Math.min(1, Math.max(0, (sp - 5.8) / 2.4));
-        const walkAmp = 0.12 + 0.26 * Math.min(1, sp / 1.8);
-        let amp = sp < 0.25 ? 0.03 : walkAmp * (1 - run) + run * (0.7 + 0.3 * spr);
+        const walkAmp = .03 + .35 * Math.min(1, sp / 1.8);
+        let amp = walkAmp * (1 - run) + run * (0.7 + 0.3 * spr);
         amp *= 1 - 0.7 * Math.min(1, p.backward || 0); // 뒷걸음은 팔을 덜 흔든다
-        const bend = 0.22 + run * 0.83 + spr * 0.25 + (fig.rcv || 0) * 0.25; // 팔꿈치: 서기 12° · 조깅 60° · 질주 75°
+        const bend = .28 + run * .79 + spr * .19 + (fig.rcv || 0) * 0.25; // 팔꿈치: 서기 12° · 조깅 60° · 질주 75°
         const abd = 0.12 + (game.ball.owner === p ? 0.06 : 0) + (p.jockey || 0) * 0.45 + (fig.rcv || 0) * 0.18; // 팔을 옆으로 벌리는 정도
         const cyc = Math.cos(Math.PI * 2 * s.phase);
         // 팔의 기준은 상체: 달릴 때 몸을 앞으로 숙이면 팔도 같이 기운다.
@@ -1428,7 +1472,7 @@
           const ca = Math.cos(spread), sa = Math.sin(spread);
           const dUp = _aU.set(-upX * Math.cos(th) * ca, -upY * Math.cos(th) * ca, -upZ * Math.cos(th) * ca).addScaledVector(fwd, Math.sin(th) * ca).addScaledVector(left, sg * sa);
           const n = _aN.copy(fwd).addScaledVector(dUp, -fwd.dot(dUp)).normalize(); // 위팔에 수직인 앞쪽
-          const b = bend + 0.3 * run * Math.max(0, swing); // 앞으로 흔드는 팔은 더 굽힌다 (손이 가슴 쪽으로)
+          const b = bend + .28 * run * swing; // 앞으로 흔드는 팔은 더 굽힌다 (손이 가슴 쪽으로)
           const dLow = _aL.copy(dUp).multiplyScalar(Math.cos(b)).addScaledVector(n, Math.sin(b)).addScaledVector(left, -sg * 0.22 * Math.sin(b) * run);
           aimBone(s.bones.upArm[sg], dUp, wProc);
           aimBone(s.bones.lowArm[sg], dLow, wProc);
@@ -1436,6 +1480,8 @@
           if (s.bones.wrist[sg]) aimBone(s.bones.wrist[sg], dLow, wProc);
         }
       }
+      const strideW = forwardW * move;
+      if (strideW > .001) strideFeet(fig, cycleLen, jogging, sprintMix, strideW);
       // 정지 클립에서 발목이 잔디에 파묻히면 발을 지면에 맞추고 무릎을 다시 굽힌다.
       const standing = (1 - move) * free * (1 - (fig.tapW || 0));
       if (standing > .01) for (const side of [1, -1]) {
@@ -1551,6 +1597,17 @@
             reachAnkle(s, sgn, target, fwd, weight);
             foot.quaternion.slerp(s.sole[sgn], weight);
           }
+          // 달리며 찬 뒤 기존 디딤점을 벗어나도 정강이 끝이 잔디에 파묻히지 않게 한다.
+          // 공중 동작에는 적용하지 않고, 다음 걸음에서 발이 들리면 보정을 푼다.
+          if (fig.groundStrike && sgn === support) {
+            const ankle = foot.getWorldPosition(_tapT);
+            const flat = 1 - T.MathUtils.smoothstep(ankle.y, .03, .14);
+            if (ankle.y < .029) {
+              ankle.y = .029;
+              reachAnkle(s, sgn, ankle, _w[3].set(Math.cos(h), 0, -Math.sin(h)), 1);
+            }
+            foot.quaternion.slerp(s.sole[sgn], flat);
+          }
           if (sgn !== support && fig.bootYaw) {
             _tapQ.setFromAxisAngle(UP, sgn * fig.bootYaw);
             foot.getWorldQuaternion(_q2).premultiply(_tapQ);
@@ -1638,7 +1695,11 @@
         const force = 0.7 + (p.kickPower ?? 0.5) * 0.6;
         const strike = kicking ? Math.min(1, Math.max(0, -(kickPose[0] + 0.3) / 1.5)) : 0; // 발리 다리 들기용 (0~1)
         // 준비 동작: 사용자가 슛을 모으는 중이거나 AI가 차기 직전
-        const windingUp = Math.max(game.charging && p === game.controlled ? game.charge : 0, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
+        // 달리며 슛 키를 누르고 있을 때 차는 발이 뒤로 접히는 순간만 준비 동작을 보탠다.
+        const charge = game.charging && p === game.controlled ? game.charge : 0;
+        const swingBack = Math.max(0, -(p.foot || -1) * Math.cos(2 * Math.PI * (p.gaitPhase || 0)));
+        const prep = charge * (1 - T.MathUtils.smoothstep(speed, .5, 3) * (1 - .28 * swingBack));
+        const windingUp = Math.max(prep, p.windup > 0 ? Math.min(1, 1 - p.windup / (p.windupDur || 0.2) + 0.25) : 0);
         const tackling = p.tackle > 0 && !slide ? sampleKeys(POKE, 1 - p.tackle / 0.38, false) : null;
         // 드리블 터치(툭): 다른 큰 동작 중에는 쓰지 않는다.
         // 맞히는 순간(tapHit)이 최고점인 곡선. 오르내림 모두 부드러운 S자(smoothstep)라 시작·끝에서 다리가 툭 튀지 않는다.
@@ -1649,6 +1710,7 @@
         const inside = p.kickType === "pass" || p.kickType === "finesse";
         const outside = p.kickType === "trivela";
         const groundKick = !jp && !bc && !p.kickHigh && p.kickType !== "touch";
+        fig.groundStrike = groundKick && (kicking || windingUp > 0);
         fig.plantWeight = groundKick ? kicking * smooth((0.55 - kp) / 0.3) : 0;
         fig.contactWeight = groundKick ? kicking * (1 - smooth(kp / 0.23)) : 0;
         fig.bootYaw = (inside ? 0.85 : outside ? -0.48 : 0) * follow * (1 - smooth(kp / 0.7));
@@ -1708,7 +1770,7 @@
         body.rotation.x = (0.08 + 0.12 * run + 0.12 * sprint) * (1 - 1.6 * (p.backward || 0)) * (1 - busy)
           + p.acceleration * 0.01 + crouch * 0.28 + (sliding ? sliding[4] : 0) + windingUp * WINDUP.lean + kickLean + pokeLean;
         // 다이빙은 공 쪽(diveDir)으로 몸을 눕히며 옆으로 날아간다.
-        body.rotation.z = p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35 + (sliding ? -(p.foot || -1) * 0.38 * slide : 0);
+        body.rotation.z = (groundKick ? (p.foot || -1) * strike * .18 : 0) + p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35 + (sliding ? -(p.foot || -1) * 0.38 * slide : 0);
         body.position.x = (p.diveDir || 1) * dive * 0.55;
         // 엉덩이와 어깨가 반대로 비틀린다.
         body.rotation.y = Math.sin(phase) * 0.1 * gait;
@@ -1805,8 +1867,14 @@
           const balance = (kickPose ? kickPose[5] : 0) + windingUp * WINDUP.armOut;
           let armX = -runHip * armGain - fig.ready * 0.55 + (kickLeg ? 0.3 * balance : -0.45 * balance);
           let armZ = sign * (0.12 + crouch * 0.32 + fig.ready * 0.25 + (kickLeg ? 0.15 : 0.75) * balance + (tackling ? 0.95 * tackling[8] : 0));
-          if (tackling) armX += (kickLeg ? 0.55 : -0.65) * tackling[8]; // 태클 다리 쪽 팔은 뒤로, 반대 팔은 앞으로
           let elbowX = -(0.25 * wWalk + 1.2 * wJog + 1.55 * wSprint) * stepAmp - 0.2 - fig.ready * 0.6 - jockey * 0.35;
+          // 차는 쪽 손이 올라온 허벅지에 겹치지 않게 팔을 벌려 균형을 잡는다.
+          if (kickLeg && groundKick) {
+            armZ += sign * strike * .46;
+            armX += strike * .23;
+            elbowX -= strike * .32;
+          }
+          if (tackling) armX += (kickLeg ? 0.55 : -0.65) * tackling[8]; // 태클 다리 쪽 팔은 뒤로, 반대 팔은 앞으로
           if (sliding) {
             if (kickLeg) { armX -= sliding[6] * 1.05; armZ += sign * 0.7 * sliding[6]; elbowX = elbowX * 0.4 - 0.55 * sliding[6]; } // 앞으로 들어 균형
             else { armX += sliding[6] * 1.35; armZ += sign * 0.45 * sliding[6]; elbowX *= 0.2; } // 뒤쪽 땅을 짚는다

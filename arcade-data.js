@@ -170,5 +170,13 @@
   // 연습 모드 종류
   const DRILLS = { shoot: "슛 연습", freekick: "프리킥 연습", duel: "1대1 연습" };
 
-  window.KickruArcadeData = { HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, ROLL_C, ROLL_K, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS };
+  // 양발이 한 번씩 디디는 거리(m). 속도가 오르면 보폭과 분당 걸음 수가 함께 늘어난다.
+  // 조깅과 질주 사이에도 박자가 느려지지 않도록 초당 주기 수를 먼저 정한다.
+  function gaitCycleLen(speed) {
+    if (speed <= 1.8) return 1.45;
+    const rate = 1.8 / 1.45 + .105 * (speed - 1.8);
+    return speed / Math.min(2.25, rate);
+  }
+
+  window.KickruArcadeData = { gaitCycleLen, HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, ROLL_C, ROLL_K, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS };
 })();

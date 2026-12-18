@@ -23,6 +23,10 @@
       if (!o.isSkinnedMesh) return;
       // 인체와 헤어의 원본 UV·노멀·관절 가중치를 유지한다.
       const name = o.material.name;
+      if (name === "PlayerSkin" && !done.has(o.geometry)) {
+        shapeLimbs(o);
+        done.set(o.geometry, o.geometry);
+      }
       if (!["LightBrown", "LightBlue", "Red_Dark", "White"].includes(name)) return;
       if (!done.has(o.geometry)) {
         let g = o.geometry.clone();
@@ -43,6 +47,46 @@
       }
       o.geometry = done.get(o.geometry);
     });
+  }
+  // 손가락이 손목에 통째로 묶인 모형이다. 원래 자세에서 손바닥 안쪽으로
+  // 손끝을 말고 종아리는 양말 안에 맞춘다. 얼굴과 관절 가중치는 그대로 둔다.
+  function shapeLimbs(mesh) {
+    const T = window.THREE;
+    const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+    const v = new T.Vector3();
+    let changed = false;
+    mesh.skeleton.bones.forEach((bone, index) => {
+      const hand = /^Wrist[LR]$/.test(bone.name);
+      if (!hand && !/^LowerLeg[LR]$/.test(bone.name)) return;
+      const local = mesh.skeleton.boneInverses[index].clone().multiply(mesh.bindMatrix);
+      const bind = local.clone().invert();
+      for (let i = 0; i < position.count; i++) {
+        let weight = 0;
+        for (let j = 0; j < 4; j++) {
+          if (skinIndex.array[4*i+j] === index) weight += skinWeight.array[4*i+j];
+        }
+        if (weight < .01) continue;
+        v.fromBufferAttribute(position, i).applyMatrix4(local);
+        if (hand) {
+          if (v.y <= .045) continue;
+          const curl = T.MathUtils.smoothstep(v.y, .085, .205) * weight;
+          v.x *= 1 - .29 * T.MathUtils.smoothstep(v.y, .045, .16) * weight;
+          v.y -= .04 * curl * curl;
+          v.z -= .041 * curl;
+        } else {
+          if (v.y <= .035) continue;
+          const radius = Math.hypot(v.x, v.z);
+          const fit = Math.min(1, .049 / Math.max(.001, radius));
+          const scale = 1 + (fit - 1) * T.MathUtils.smoothstep(v.y, .035, .093);
+          v.x *= scale;
+          v.z *= scale;
+        }
+        v.applyMatrix4(bind);
+        position.setXYZ(i, v.x, v.y, v.z);
+        changed = true;
+      }
+    });
+    if (changed) mesh.geometry.computeVertexNormals();
   }
   // 한 단계 세분(삼각형 하나 → 넷) + Taubin 다듬기. 가장자리(목 구멍 등 열린 테두리)는 움직이지 않아
   // 몸과의 이음매가 벌어지지 않는다. 뼈 가중치는 두 끝점의 값을 섞어 상위 넷만 남긴다.

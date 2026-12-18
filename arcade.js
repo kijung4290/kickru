@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   // 고정 데이터는 arcade-data.js에 있다.
-  const { HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, ROLL_C, ROLL_K, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS } = window.KickruArcadeData;
+  const { gaitCycleLen, HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, ROLL_C, ROLL_K, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS } = window.KickruArcadeData;
 
   /* ─────────────────────────── 기본 상수 ─────────────────────────── */
   const LENGTH_STORE = "kickru-arcade-length";
@@ -2841,12 +2841,6 @@
     if (type === "close") return o.moving < 0.8 || r < 0.5 ? "close" : r < 0.78 ? "outfoot" : "roll";
     return type;
   } // 드리블 중 방향을 틀며 공을 건드릴 수 있는 거리(m, 몸 중심에서)
-  // 한 걸음 주기(왼발·오른발 한 번씩)에 나아가는 거리(m): 걷기 1.45 → 조깅 4.0 → 전력 질주 5.2 (모션 캡처 발 움직임으로 잰 값)
-  function gaitCycleLen(v) {
-    const walk = clamp(1 - (v - 1.8) / 0.9, 0, 1), sprint = clamp((v - 5.6) / 1.1, 0, 1);
-    return walk * 1.45 + (1 - walk) * (4.0 + 1.2 * sprint);
-  }
-
   function advancePlayer(p, targetVx, targetVy, dt, look = null) {
     const previousSpeed = p.moving;
     // 드리블 중: 가려는 방향(p.wantDir)을 기억해 두면 다음 터치가 그쪽으로 공을 보낸다.
