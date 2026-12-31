@@ -1117,7 +1117,8 @@
     return [samplePoisson(expHome), samplePoisson(expAway)];
   }
 
-  function recordMatchStats(s, myGoals, oppGoals, oppName, isHome, compName) {
+  // played: 직접 뛴 컵 경기의 실제 득점자·출전 선수 (없으면 명단에서 뽑아 계산한다)
+  function recordMatchStats(s, myGoals, oppGoals, oppName, isHome, compName, played = null) {
     const starters = s.squad.filter((p) => p.starter);
     const active = starters.length ? starters : s.squad.slice(0, 11);
 
@@ -1127,7 +1128,14 @@
     const goalPool = attackers.length ? [...attackers, ...attackers, ...mids] : active;
     const assistPool = mids.length ? [...mids, ...mids, ...active] : active;
 
-    for (let g = 0; g < myGoals; g++) {
+    for (const g of played?.goals || []) {
+      const sc = s.squad.find((p) => p.id === g.id);
+      if (sc) sc.goals++;
+      const as = g.assistId && s.squad.find((p) => p.id === g.assistId);
+      if (as) as.assists++;
+      scorers.push(sc?.name || g.name);
+    }
+    for (let g = 0; g < (played ? 0 : myGoals); g++) {
       const sc = pick(goalPool);
       sc.goals++;
       scorers.push(sc.name);
@@ -1143,11 +1151,12 @@
       (s.training === "recovery" ? 2.5 : 0);
 
     for (const p of s.squad) {
-      if (p.starter) {
+      if (played ? played.apps.includes(p.id) : p.starter) {
         p.apps++;
         const baseR = myGoals > oppGoals ? 7.3 : myGoals === oppGoals ? 6.7 : 6.1;
         p.ratingSum += clamp(baseR + (Math.random() - 0.4) * 1.2, 5.0, 9.8);
-        p.stamina = clamp(Math.round(p.stamina - Math.max(2, staminaDrain) + 4), 25, 100);
+        // 직접 뛴 경기의 체력은 경기가 끝날 때 이미 반영했다
+        if (!played) p.stamina = clamp(Math.round(p.stamina - Math.max(2, staminaDrain) + 4), 25, 100);
       } else {
         p.stamina = clamp(p.stamina + 16, 40, 100);
       }
@@ -1189,6 +1198,29 @@
     };
   }
 
+  // 이번 라운드가 끝난 뒤 열리는 컵 경기 가운데 우리 팀이 나서는 경기. 없거나 이미 직접 뛰었으면 null.
+  function nextCupTie(s) {
+    if (!s || s.seasonOver || s.round >= s.schedule.length) return null;
+    const { cup: cupAt, cont: contAt } = cupCheckpoints(s);
+    const list = [];
+    if (cupAt.includes(s.round)) list.push(s.cup);
+    if (contAt.includes(s.round) && s.continental?.qualified) list.push(s.continental);
+    for (const cupObj of list) {
+      if (!cupObj || cupObj.winner || !cupObj.teams || cupObj.teams.length < 2) continue;
+      const count = cupObj.teams.length, i = cupObj.teams.indexOf(s.clubId);
+      const oppId = i < 0 ? null : cupObj.teams[i ^ 1];
+      if (!oppId || cupObj.played?.count === count) continue;
+      return { cupObj, count, oppId, mySide: i % 2 ? "away" : "home", stage: count === 2 ? "결승" : `${count}강` };
+    }
+    return null;
+  }
+
+  function cupCheckpoints(s) {
+    const n = Math.max(1, s.schedule.length);
+    const at = (list) => [...list.map((k) => Math.floor(n * k)), n - 1];
+    return { cup: at([0.2, 0.4, 0.6, 0.8]), cont: at([0.25, 0.5, 0.75]) };
+  }
+
   function advanceCupRound(s, cupObj, compLabel) {
     if (!cupObj || cupObj.winner || !cupObj.teams || cupObj.teams.length < 2) return;
     const bridge = getBridge();
@@ -1204,13 +1236,20 @@
         continue;
       }
       const mySide = t1 === s.clubId ? "home" : t2 === s.clubId ? "away" : null;
-      let [g1, g2] = simulateMatchScore(getClubStrength(s, t1), getClubStrength(s, t2), mySide, s, true);
-      if (g1 === g2) {
-        // Penalty shootout
-        if (Math.random() < (mySide ? 0.58 : 0.5)) g1++;
-        else g2++;
+      const played = mySide && cupObj.played?.count === curCount ? cupObj.played : null;
+      let g1, g2, pens = null; // pens = [t1, t2] 승부차기 점수
+      if (played) {
+        [g1, g2] = mySide === "home" ? [played.my, played.opp] : [played.opp, played.my];
+        if (played.pens) pens = mySide === "home" ? [played.pens.my, played.pens.opp] : [played.pens.opp, played.pens.my];
+      } else {
+        [g1, g2] = simulateMatchScore(getClubStrength(s, t1), getClubStrength(s, t2), mySide, s, true);
+        if (g1 === g2) {
+          const firstWins = Math.random() < (mySide === "home" ? 0.58 : mySide === "away" ? 0.42 : 0.5);
+          const lose = randInt(2, 4);
+          pens = firstWins ? [lose + 1, lose] : [lose, lose + 1];
+        }
       }
-      const winner = g1 > g2 ? t1 : t2;
+      const winner = g1 > g2 || (g1 === g2 && pens && pens[0] > pens[1]) ? t1 : t2;
       nextTeams.push(winner);
 
       if (mySide) {
@@ -1218,7 +1257,9 @@
         const oppName = getClub(oppId)?.localName || oppId;
         const myG = mySide === "home" ? g1 : g2;
         const oppG = mySide === "home" ? g2 : g1;
-        recordMatchStats(s, myG, oppG, oppName, mySide === "home", `${compLabel} ${stageName}`);
+        const penText = pens ? ` (승부차기 ${mySide === "home" ? pens[0] : pens[1]}:${mySide === "home" ? pens[1] : pens[0]})` : "";
+        recordMatchStats(s, myG, oppG, oppName, mySide === "home", `${compLabel} ${stageName}${penText}`, played);
+        if (pens) s.news.unshift(`${compLabel} ${stageName}: ${oppName}와 ${myG}:${oppG} 무승부 뒤 승부차기${penText} ${winner === s.clubId ? "승리" : "패배"}`);
         if (winner === s.clubId) {
           if (curCount === 2) {
             cupObj.winner = s.clubId;
@@ -1242,6 +1283,7 @@
       }
     }
     cupObj.teams = nextTeams;
+    delete cupObj.played;
     if (nextTeams.length === 1 && !cupObj.winner) {
       cupObj.winner = nextTeams[0];
     }
@@ -1334,13 +1376,11 @@
     }
 
     // Advance cup / continental on milestone rounds
-    const totalR = Math.max(1, s.schedule.length);
-    const cupCheckpoints = [Math.floor(totalR * 0.2), Math.floor(totalR * 0.4), Math.floor(totalR * 0.6), Math.floor(totalR * 0.8), totalR - 1];
-    if (cupCheckpoints.includes(s.round) && s.cup && !s.cup.winner) {
+    const checkpoints = cupCheckpoints(s);
+    if (checkpoints.cup.includes(s.round) && s.cup && !s.cup.winner) {
       advanceCupRound(s, s.cup, s.cup.name);
     }
-    const contCheckpoints = [Math.floor(totalR * 0.25), Math.floor(totalR * 0.5), Math.floor(totalR * 0.75), totalR - 1];
-    if (contCheckpoints.includes(s.round) && s.continental?.qualified && !s.continental.winner) {
+    if (checkpoints.cont.includes(s.round) && s.continental?.qualified && !s.continental.winner) {
       advanceCupRound(s, s.continental, s.continental.name);
     }
 
@@ -1861,6 +1901,7 @@
     const nextMatch = state.schedule[state.round]?.find((m) => m.home === state.clubId || m.away === state.clubId);
     const nextOppId = nextMatch ? (nextMatch.home === state.clubId ? nextMatch.away : nextMatch.home) : null;
     const nextOppName = nextOppId ? getClub(nextOppId)?.localName : null;
+    const cupTie = nextCupTie(state);
 
     main.innerHTML = `
       <section class="gm-card">
@@ -1934,6 +1975,7 @@
                     ${nextOppName ? "📺 FM 실황 경기 입장 (2D 라이브)" : "⏩ 휴식 라운드 진행하기"}
                   </button>
                 </div>
+                ${cupTie ? `<div class="gm-btn-row" style="margin-bottom:6px;"><button type="button" class="gm-btn is-gold" id="gm-cup-direct">🏆 ${escapeHtml(cupTie.cupObj.name)} ${cupTie.stage} 직접 뛰기 · vs ${escapeHtml(getClub(cupTie.oppId)?.localName || cupTie.oppId)}</button></div>` : ""}
                 <div class="gm-btn-row">
                   <button type="button" class="gm-btn" id="gm-play-1">⚡ 빠른 결과 (1경기)</button>
                   <button type="button" class="gm-btn is-blue" id="gm-play-5">⏩ 5경기 진행</button>
@@ -1985,6 +2027,7 @@
       startLiveMatch(state);
       launchArcadeMatch();
     });
+    document.getElementById("gm-cup-direct")?.addEventListener("click", launchCupMatch);
     document.getElementById("gm-live-start")?.addEventListener("click", () => {
       startLiveMatch(state);
     });
@@ -3910,6 +3953,61 @@
     showToast(`${lm.homeName} ${lm.hg} : ${lm.ag} ${lm.awayName} · 최종 경기 기록 반영 완료! (슈판 ${lm.stats.shotsHome}, 패스 ${lm.stats.passHome}, 수비타드 ${lm.stats.clearHome})`);
   }
 
+  // 직접 플레이에 넘길 후보 명단: 능력치 높은 순 9명, 골키퍼는 한 명까지
+  function benchFor(excluded = []) {
+    const rest = state.squad.filter((p) => !p.starter && !excluded.includes(p.id)).sort((a, b) => b.ovr - a.ovr);
+    const gk = rest.find((p) => p.pos === "GK");
+    return [...(gk ? [gk] : []), ...rest.filter((p) => p.pos !== "GK").slice(0, gk ? 8 : 9)]
+      .map((p) => ({ name: p.name, pos: p.pos, ovr: p.ovr, stamina: Math.round(p.stamina), playerId: p.id }));
+  }
+
+  // 컵 경기 직접 뛰기: 결과를 cupObj.played에 남겨 두면 이번 라운드가 끝날 때 advanceCupRound가 그 결과로 대진을 진행한다.
+  function launchCupMatch() {
+    const tie = nextCupTie(state);
+    if (!tie) return;
+    if (!window.__KICKRU_ARCADE__?.open) {
+      showToast("직접 플레이 엔진을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.");
+      return;
+    }
+    if (state.squad.filter((p) => p.starter).length !== 11) autoPickStarters(state.squad, state.formation);
+    const slots = (FORMATIONS[state.formation] || FORMATIONS["4-3-3"]).slots;
+    const coords = getFormationCoords(state.formation);
+    const remaining = state.squad.filter((p) => p.starter);
+    const lineup = slots.map((slot, i) => {
+      let k = remaining.findIndex((p) => p.pos === slot);
+      if (k < 0) k = remaining.findIndex((p) => POS_GROUP[p.pos] === POS_GROUP[slot]);
+      const p = remaining.splice(Math.max(0, k), 1)[0];
+      return { name: p.name, pos: p.pos, ovr: p.ovr, stamina: Math.round(p.stamina), playerId: p.id,
+        shape: { x: (coords[i][0] - 0.5) * 105, y: (coords[i][1] - 0.5) * 68, role: POS_GROUP[slot] } };
+    });
+    const opp = getClub(tie.oppId);
+    const season = state.year, round = state.round;
+    window.__KICKRU_ARCADE__.open({
+      mode: "manager", knockout: true, noRestart: true,
+      competition: `${tie.cupObj.name} ${tie.stage}`,
+      myName: getClub(state.clubId).localName, oppName: opp?.localName || tie.oppId,
+      myPlayers: lineup, myBench: benchFor(), subsLeft: 5,
+      myStrength: computeTeamStats(state).total, oppStrength: getClubStrength(state, tie.oppId),
+      onFinish: (res) => {
+        if (state.year !== season || state.round !== round) return; // 그사이 다른 저장을 불러왔으면 버린다
+        tie.cupObj.played = {
+          count: tie.count, my: res.myScore, opp: res.oppScore, pens: res.pens,
+          goals: res.goals.filter((g) => g.team === "my" && !g.ownGoal).map((g) => ({ id: g.playerId, name: g.name, assistId: g.assistId })),
+          apps: [...lineup.map((p) => p.playerId), ...res.subs.map((x) => x.inId)],
+        };
+        // 끝까지 뛴 선수, 교체로 나간 선수, 퇴장 선수 모두 뛴 만큼 지친다
+        for (const e of [...res.energy, ...res.subs.map((x) => ({ playerId: x.outId, energy: x.energy }))]) {
+          const p = state.squad.find((x) => x.id === e.playerId);
+          if (p) p.stamina = clamp(e.energy + 25, 40, 100);
+        }
+        saveState();
+        render();
+        showToast(`${tie.cupObj.name} ${tie.stage} ${res.myScore}:${res.oppScore}${res.pens ? ` (승부차기 ${res.pens.my}:${res.pens.opp})` : ""} ${res.won ? "승리! 다음 라운드 진출" : "패배"} · 이번 라운드를 진행하면 대진에 반영됩니다`);
+      },
+      onCancel: () => showToast("컵 경기를 나중에 뛸 수 있습니다. 그냥 진행하면 자동으로 치릅니다."),
+    });
+  }
+
   // 라이브 매치를 직접 조작하는 아케이드 경기로 인계한다.
   function launchArcadeMatch() {
     if (!liveMatch || liveMatch.finished) return;
@@ -3948,19 +4046,33 @@
       oppPlayers: lm.oppLineup.map((p) => ({ name: p.name, pos: p.pos, ovr: p.ovr })),
       myStrength: computeTeamStats(state).total,
       oppStrength: lm.oppStrength,
+      myBench: benchFor(lm.subbedOutIds),
+      subsLeft: lm.maxSubs - lm.subsUsed,
       startScore: { my: baseMy, opp: baseOpp },
       startMinute: Math.round(lm.minute),
       colorSeed: isHome ? 0 : 4,
       onFinish: (res) => {
         lm.hg = isHome ? res.myScore : res.oppScore;
         lm.ag = isHome ? res.oppScore : res.myScore;
+        // 경기 중 교체를 명단에 반영한다 (나간 선수도 출전으로 기록)
+        for (const sub of res.subs || []) {
+          const mp = lm.myLineup.find((x) => x.playerId === sub.outId);
+          if (mp) mp.stamina = sub.energy;
+          makeSubstitution(sub.outId, sub.inId);
+        }
+        for (const e of res.energy || []) {
+          const mp = lm.myLineup.find((x) => x.playerId === e.playerId);
+          if (mp) mp.stamina = clamp(e.energy, 25, 100);
+        }
         for (const ev of res.goals) {
           if (ev.team !== "my" || ev.ownGoal || !ev.playerId) continue;
-          const mp = lm.myLineup.find((x) => x.playerId === ev.playerId);
+          const helper = ev.assistId && [...lm.myLineup, ...lm.subbedHistory].find((x) => x.playerId === ev.assistId);
+          if (helper) helper.assists++;
+          const mp = lm.myLineup.find((x) => x.playerId === ev.playerId) || lm.subbedHistory.find((x) => x.playerId === ev.playerId);
           if (mp) {
             mp.goals++;
             mp.rating = clamp(mp.rating + 0.4, 4.5, 10);
-            lm.myScorers.push(mp.name);
+            lm.myScorers.push(mp.name || state.squad.find((x) => x.id === mp.playerId)?.name || ev.name);
           }
         }
         lm.stats.shotsHome += isHome ? res.stats.shotsMy : res.stats.shotsOpp;
@@ -5017,6 +5129,8 @@
       finalizeLiveMatch,
       buildNewCareer,
       playOneRound,
+      nextCupTie,
+      launchCupMatch,
       finishSeason,
       startNextSeason,
       generateMarketPool,

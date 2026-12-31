@@ -7,6 +7,8 @@
   "use strict";
   // 고정 데이터는 arcade-data.js에 있다.
   const { gaitCycleLen, HALF_L, HALF_W, GOAL_HALF, GOAL_H, MATCH_LENGTHS, GRAVITY, ROLL_C, ROLL_K, LAYOUTS, COMMON_KEYS, CAMERA_VIEWS, PASS_ACTIONS, TAU, SKIN_TONES, HAIR_COLORS, SLOTS, MATE_FIRST, MATE_LAST, MATE_INTL, KIT_PALETTE, DIFFS, TAP_TIME, TAP_TIMES, KICK_DURATION, SKILLS, RELEASE_SKILLS, HEAD_HEIGHT, SET_NAMES, REPLAY_FIELDS, COMM_RULES, DRILLS } = window.KickruArcadeData;
+  // 특성·컨디션·승부차기·컵·도전 과제의 규칙 계산은 arcade-modes.js에 있다.
+  const Modes = window.KickruArcadeModes;
 
   /* ─────────────────────────── 기본 상수 ─────────────────────────── */
   const LENGTH_STORE = "kickru-arcade-length";
@@ -97,7 +99,7 @@
 
   const touchHeld = new Set(); // 터치 화면에서 누르고 있는 보조 버튼 (감아차기·Q·버티기)
   function held(action) {
-    if (touchHeld.has(action)) return true;
+    if (touchHeld.has(action) || padHeld.has(action)) return true;
     for (const code of pressed) if (actionOf(code) === action) return true;
     return false;
   }
@@ -191,6 +193,41 @@
     };
   }
 
+  // 특성·컨디션·체력을 입힌다. 교체로 들어온 선수도 같은 함수를 쓴다.
+  function preparePlayer(p, always = false) {
+    p.trait = Modes.traitFor(p.name, p.role, p.ovr, always);
+    p.cond = Modes.rollCondition();
+    p.baseOvr = p.ovr;
+    p.ovr = clamp(p.ovr + p.cond.ovr, 40, 99);
+    p.energy = p.stamina; // 경기 내내 줄어드는 체력 (stamina는 질주할 때 쓰고 다시 차는 힘)
+    p.baseSpeed = (5.7 + (p.baseOvr - 50) * 0.042) * (p.trait === "speedster" ? 1.05 : 1) * (1 + p.cond.ovr * 0.006);
+    p.speed = p.baseSpeed;
+    p.pace = 1; // 지쳐서 느려진 비율 (updateEnergy)
+    return p;
+  }
+  const has = (p, trait) => p?.trait === trait;
+  // 골문을 지키는 선수: 골키퍼, 또는 골키퍼가 퇴장당한 팀에서 승부차기 때 대신 선 선수
+  const isKeeper = (p) => p.role === "GK" || p === game.shootout?.keeper;
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  // 지친 정도 0~1: 체력 60 아래부터 느려지고 슛이 흔들린다.
+  const tiredness = (p) => clamp((60 - (p.energy ?? 100)) / 60, 0, 1);
+
+  // 후보 5명: 감독 모드는 실제 명단(cfg.myBench), 없으면 만들어 채운다.
+  function buildBench(list, strength, start) {
+    const src = Array.isArray(list) ? list.slice(0, 9) : ["GK", "CB", "CM", "RW", "ST"].map((pos) => ({ pos, ovr: (strength || 72) + rand(-6, 1) }));
+    return src.map((s, i) => ({
+      name: s.name || `${pickOne(MATE_FIRST)}${pickOne(MATE_LAST)}`,
+      pos: s.pos || "CM",
+      role: SLOTS[slotForPos(s.pos)].role,
+      ovr: clamp(Math.round(Number(s.ovr) || strength || 72), 40, 99),
+      stamina: clamp(Math.round(Number(s.stamina) || 100), 25, 100),
+      playerId: s.playerId || null,
+      num: start + i,
+      skin: SKIN_TONES[(start + i * 5) % SKIN_TONES.length],
+      hair: HAIR_COLORS[(start + i * 3) % HAIR_COLORS.length],
+    }));
+  }
+
   function buildGame(cfg) {
     const mySide = cfg.mySide === "away" ? "away" : "home";
     const startMy = clamp(Number(cfg.startScore?.my) || 0, 0, 40);
@@ -225,6 +262,7 @@
     for (let i = 0; i < 11; i++) {
       players.push(createPlayer("away", i, oppInfo[i], oppColors, false));
     }
+    for (const p of players) preparePlayer(p, p.isFocus);
 
     const g = {
       cfg,
@@ -292,6 +330,19 @@
       voice: loadPref(VOICE_STORE, "on"),
       weather: loadPref(WEATHER_STORE, "clear"),   // clear | rain
       timeOfDay: loadPref(TIME_STORE, "day"),       // day | night
+      bench: { home: buildBench(cfg.myBench, cfg.myStrength, 12), away: buildBench(null, cfg.oppStrength, 12) },
+      subsLeft: { home: clamp(Number(cfg.subsLeft ?? 5), 0, 5), away: 5 },
+      subs: [],           // 교체 기록 { team, outId, inId, out, in, minute }
+      subbedOff: [],      // 교체로 나간 선수의 기록 (평점용)
+      autoSubAt: { home: 0, away: 0 },
+      knockout: !!cfg.knockout, // 무승부면 연장전·승부차기로 승부를 가린다
+      shootout: null,     // 승부차기 진행 상태
+      pens: null,         // 승부차기 결과 { my, opp }
+      sweet: null,        // 타이밍 슛 구간 { from, to }
+      keeperCall: 0,      // 골키퍼 호출이 끝나는 시각
+      missions: cfg.practice || cfg.shootoutOnly ? [] : Modes.pickMissions(),
+      tally: { first: null, assisted: 0, timed: 0, curl: 0, header: 0, long: 0, skills: 0 }, // 도전 과제용 우리 팀 기록
+      ballColor: Modes.ball().color,
       highlights: [],     // 골 장면 다시보기 (경기 뒤 하이라이트)
       runCalls: {},       // 팀별 침투 요청 {at, until}
       advantage: null,    // 어드밴티지 진행 중 {team, fouler, spot, start, until}
@@ -301,7 +352,7 @@
       replay: null,
       introT: 0,
       comm: { until: 0, prio: 0, seen: 0 },
-      stoppage: { 1: 0, 2: 0 }, // 전·후반 중단 시간(분): 골·반칙·세트피스로 쌓여 추가시간이 된다
+      stoppage: { 1: 0, 2: 0, 3: 0, 4: 0 }, // 전·후반 중단 시간(분): 골·반칙·세트피스로 쌓여 추가시간이 된다
       added: null,        // 이번 하프의 추가시간(분), 45·90분에 정해진다
       setPiece: null,
       cam:{ x: 0, y: -95, z: 34, lx: 0, ly: 2.5, lz: 1.4 },
@@ -409,6 +460,11 @@
       p.windup = 0;
       p.windupAction = null;
       p.kickAnim = 0;
+      p.tapT = 0;
+      p.shielding = false;
+      p.highSave = null;
+      p.diveFly = null;
+      p.strafe = false;
       p.holding = false;
     }
     placeOfficials(g);
@@ -465,12 +521,13 @@
           </div>
         </div>
 
+        <div class="arc-pens" id="arc-pens" hidden></div>
         <div class="arc-banner" id="arc-banner"><strong></strong><span></span></div>
         <div class="arc-comm" id="arc-comm" aria-live="polite"></div>
 
         <div class="arc-tag" id="arc-tag" hidden>
           <b id="arc-tag-name"></b>
-          <span class="arc-tag-gauge"><i id="arc-tag-fill"></i></span>
+          <span class="arc-tag-gauge"><i id="arc-tag-fill"></i><em id="arc-tag-sweet" hidden></em></span>
         </div>
 
         <div class="arc-hud">
@@ -544,6 +601,8 @@
       comm: overlay.querySelector("#arc-comm"),
       tagName: overlay.querySelector("#arc-tag-name"),
       tagFill: overlay.querySelector("#arc-tag-fill"),
+      tagSweet: overlay.querySelector("#arc-tag-sweet"),
+      pens: overlay.querySelector("#arc-pens"),
     };
 
     dom.nameMy.textContent = game.myName;
@@ -586,8 +645,7 @@
     const tacticButton = overlay.querySelector("#arc-tactic");
     if (tacticButton) tacticButton.onclick = () => {
       if (game.state !== "play" || game.paused) return;
-      game.tactic = game.tactic === 1 ? -1 : game.tactic + 1;
-      tacticButton.textContent = "전술 · " + ["수비", "균형", "공격"][game.tactic + 1];
+      setTactic(game.tactic === 1 ? -1 : game.tactic + 1);
     };
     resizeCanvas();
     window.addEventListener("resize", resizeCanvas);
@@ -765,6 +823,10 @@
         game.nextPreview = 0;
       } else if (mateHasBall) {
         if (action !== "lob") userPass(action === "pass" ? "short" : "through");
+      } else if (action === "through" && owner && owner.team !== player.team) {
+        // 수비 중 스루 키: 골키퍼가 공 쪽으로 뛰쳐나온다. 골문이 비니 칩슛을 조심해야 한다.
+        if (game.time > game.keeperCall) say("골키퍼가 뛰쳐나옵니다!", 2);
+        game.keeperCall = game.time + 1.3;
       } else if (action === "pass") {
         switchControlled();
       } else if (action === "lob") {
@@ -845,9 +907,62 @@
     if (action && !held(action)) releaseAction(action);
   }
 
+  /* 게임패드 (표준 배치: Xbox · PlayStation). 키보드와 같은 동작 이름을 쓰므로 경기 규칙은 그대로다. */
+  const PAD_BUTTONS = { 0: "pass", 1: "shoot", 2: "lob", 3: "through", 4: "mod", 5: "finesse", 6: "protect", 7: "sprint", 8: "camera", 9: "pause" };
+  const padHeld = new Set(), padInput = { x: 0, y: 0 };
+  let padPrev = [], padFlick = false;
+  function clearPad() { padHeld.clear(); padInput.x = padInput.y = 0; }
+  const activePad = () => { try { return [...(navigator.getGamepads?.() || [])].find((g) => g && g.connected && g.buttons.length >= 10) || null; } catch (e) { return null; } };
+  function pollGamepad() {
+    const gp = activePad();
+    if (!gp) { if (padPrev.length) { clearPad(); padPrev = []; } return; }
+    const axis = (i) => (Math.abs(gp.axes[i] || 0) < 0.22 ? 0 : gp.axes[i]);
+    padInput.x = axis(0);
+    padInput.y = -axis(1);
+    const down = gp.buttons.map((b) => b.pressed || b.value > 0.5);
+    const was = padPrev;
+    padPrev = down;
+    down.forEach((on, i) => {
+      if (on === !!was[i]) return;
+      const action = PAD_BUTTONS[i];
+      if (!on) {
+        if (action && padHeld.delete(action) && !held(action)) releaseAction(action);
+        return;
+      }
+      window.KickruSound?.resume();
+      // 패스를 연타하다 결과 화면이 바로 닫히지 않게 잠깐 기다린다
+      if (game.state === "finished") { if (i === 0 && game.time - game.finishedAt > 1.2) dom.panel.querySelector(".is-primary")?.click(); return; }
+      if (action === "pause") return togglePause();
+      if (game.paused) { if (i === 0) closePanel(); return; }
+      if (action === "camera") return cycleCamera();
+      if ((i === 12 || i === 13) && game.mode === "manager") return setTactic(game.tactic + (i === 12 ? 1 : -1)); // 십자키 위·아래: 공격·수비 전술
+      if (!action) return;
+      padHeld.add(action);
+      if (!trySkip(action)) pressAction(action);
+    });
+    if (!game || game.paused) return;
+    // 오른쪽 스틱을 튕기면 그 방향으로 개인기
+    const rx = axis(2), ry = -axis(3), flick = Math.hypot(rx, ry) > 0.65;
+    if (flick && !padFlick && canAct() && game.state === "play" && game.ball.owner === game.controlled) doSkill(game.controlled, viewToPitch(rx, ry), isSprinting(), held("mod"));
+    padFlick = flick;
+  }
+  // 진동: 슛·골에서만 짧게
+  function rumble(strength, ms) {
+    try { activePad()?.vibrationActuator?.playEffect?.("dual-rumble", { duration: ms, strongMagnitude: clamp(strength, 0, 1), weakMagnitude: clamp(strength * 0.6, 0, 1) })?.catch?.(() => {}); } catch (e) {}
+  }
+
+  function setTactic(v) {
+    game.tactic = clamp(v, -1, 1);
+    const btn = dom?.overlay.querySelector("#arc-tactic");
+    const name = ["수비", "균형", "공격"][game.tactic + 1];
+    if (btn) btn.textContent = "전술 · " + name;
+    say(`전술을 '${name}'(으)로 바꿉니다`, 1);
+  }
+
   function onBlur() {
     if (!game || game.state === "finished") return;
     pressed.clear();
+    clearPad();
     touchInput.x = touchInput.y = 0;
     game.charging = false;
     game.passCharge = null;
@@ -873,14 +988,18 @@
     if (held("right")) x += 1;
     if (held("up")) y += 1;
     if (held("down")) y -= 1;
-    x += touchInput.x;
-    y += touchInput.y;
+    x += touchInput.x + padInput.x;
+    y += touchInput.y + padInput.y;
     const m = Math.hypot(x, y);
     if (m > 1) {
       x /= m;
       y /= m;
     }
-    // 화면 기준 입력을 경기장 좌표로 돌린다. 오른쪽 = 화면 위쪽을 시계 방향으로 90° 돌린 방향.
+    return viewToPitch(x, y);
+  }
+
+  // 화면 기준 입력을 경기장 좌표로 돌린다. 오른쪽 = 화면 위쪽을 시계 방향으로 90° 돌린 방향.
+  function viewToPitch(x, y) {
     const f = game?.viewForward || { x: 0, y: 1 };
     return { x: x * f.y + y * f.x, y: -x * f.x + y * f.y };
   }
@@ -1054,8 +1173,8 @@
     b.kickKind = kind; // 화면 효과(공 궤적 색 등)에 쓴다
     sfx("kick", force, kind);
     b.chip = false;
-    b.keeperRead = false;
-    b.pendingSave = null;
+    b.read = null;
+    b.shot = null;
     b.hard = force > 0.75;
     b.kickT = game.time;
     b.skipHead = null;
@@ -1066,8 +1185,10 @@
       game.state = "play";
       game.setPiece = null;
       if (sp?.indirect) b.indirectTaker = p; // 간접 프리킥: 다른 선수가 닿기 전에는 골이 아니다.
-      if (sp?.kind === "penalty") b.penalty = pickOne([-1, 0, 1]); // 골키퍼가 미리 고른 방향
+      if (sp?.kind === "penalty") b.penalty = penaltyGuess(sp.team); // 골키퍼가 미리 고른 방향
     }
+    // 다음 정기 기록을 기다리면 빠른 슛은 발동작이 시작되기 전에 이미 1m 이상 날아간다.
+    if (game.state === "play" && !game.shootout && !game.practice) recordReplay(true);
   }
 
   // ── 땅볼 구르기 (실제 공처럼) ──
@@ -1142,7 +1263,7 @@
     const mate = requestedTarget || pickPassTarget(p, type, aim, power);
     let { tx, ty } = passAimPoint(p, type, mate, aim, power);
     // 난이도: 상대 팀의 패스는 조금씩 빗나간다.
-    if (p.team === "away" && diff().pass > 0) { tx += rand(-1, 1) * diff().pass; ty += rand(-1, 1) * diff().pass; }
+    if (p.team === "away" && diff().pass > 0) { const miss = diff().pass * (has(p, "playmaker") ? 0.4 : 1); tx += rand(-1, 1) * miss; ty += rand(-1, 1) * miss; }
     // 오프사이드: 패스하는 순간 오프사이드 위치에 있던 동료가 받으면 반칙 (세트피스는 제외)
     const offside = game.state === "play" ? offsidePlayers(p) : null;
     // 어시스트 패스: 사용자가 찬 패스는 동료에게 닿도록 도와준다 (빠른 땅볼, 상대가 끊기 어려움, 첫 터치 안정).
@@ -1165,7 +1286,7 @@
       speed = clamp(length / ((lift + fall) / GRAVITY), 2, 30);
     } else {
       // 땅볼 패스: 세게 찰수록 빠르게 도착한다. 아주 세게 찬 패스(80% 이상)는 살짝 튀며 간다.
-      const arrive = groundArrive(type, power, assisted);
+      const arrive = groundArrive(type, power, assisted) + (has(p, "playmaker") ? 1.2 : 0);
       speed = rollLaunch(length, arrive);
       if (!assisted && power != null && power > 0.8) lift = (power - 0.8) * 6;
     }
@@ -1297,7 +1418,10 @@
       b.noPickup = 0.6;
       p.skill.done = true;
     }
-    if (p.team === "home") game.events.push({ minute: matchMinute(), text: `${p.name}의 ${info.name}!` });
+    if (p.team === "home") {
+      if (p === game.controlled) game.tally.skills++;
+      game.events.push({ minute: matchMinute(), text: `${p.name}의 ${info.name}!` });
+    }
   }
 
   // 가까운 수비수를 속여 잠깐 멈춰 서게 한다. 능력치 차이가 확률에 반영된다.
@@ -1307,7 +1431,7 @@
       // 연타로 같은 수비수를 계속 묶어 두지 못하게, 한 번 겨룬 뒤 1.8초는 속지 않는다.
       if (game.time < (o.foolImmuneUntil || 0)) continue;
       o.foolImmuneUntil = game.time + 1.8;
-      if (Math.random() < clamp(chance + (p.ovr - o.ovr) * 0.012, 0.15, 0.9)) {
+      if (Math.random() < clamp(chance + (p.ovr - o.ovr) * 0.012 + (has(p, "dribbler") ? 0.15 : 0), 0.15, 0.9)) {
         o.stun = 0.5;
         o.vx *= 0.3;
         o.vy *= 0.3;
@@ -1429,6 +1553,11 @@
   function startCharge(queued = false) {
     if (!canAct() || game.paused || (!queued && !canShoot(game.controlled))) return;
     game.chargeQueued = queued;
+    // 타이밍 슛: 게이지의 초록 구간에서 놓으면 훨씬 정확하다. 자리는 거리와 찰 때마다 조금씩 달라지고, 능력치가 높을수록 넓다.
+    const c = game.controlled;
+    const mid = clamp(0.5 + dist(c.x, c.y, dirOf(c.team) * HALF_L, 0) * 0.01 + rand(-0.06, 0.06), 0.48, 0.78);
+    const half = 0.03 + clamp((c.ovr - 60) * 0.0004, 0, 0.014);
+    game.sweet = { from: mid - half, to: mid + half };
     game.charging = true;
     game.chargeStart = game.time;
     game.charge = 0.2;
@@ -1439,13 +1568,14 @@
     if (!game?.charging) return;
     game.charging = false;
     const power = clamp(game.charge, 0.22, 1);
+    const timed = !!game.sweet && game.charge >= game.sweet.from && game.charge <= game.sweet.to;
     game.charge = 0;
     const p = game.controlled;
     if (!canAct() || game.paused) return;
     const powerShot = curved && chip;
     if (powerShot) curved = chip = false;
-    if (canShoot(p)) shootBall(p, power, curved, chip, null, powerShot);
-    else if (game.chargeQueued && !game.ball.owner && game.ball.passTarget?.player === p) game.queued = { kind: "shot", power, curved, chip, powerShot, until: game.time + 4 };
+    if (canShoot(p)) shootBall(p, power, curved, chip, null, powerShot, timed);
+    else if (game.chargeQueued && !game.ball.owner && game.ball.passTarget?.player === p) game.queued = { kind: "shot", power, curved, chip, powerShot, timed, until: game.time + 4 };
   }
 
   // 미리 입력한 원터치 동작을 공을 받은 순간 실행한다.
@@ -1454,7 +1584,7 @@
     game.queued = null;
     if (!q || game.time > q.until) return;
     if (q.kind === "shot") {
-      shootBall(p, q.power, q.curved, q.chip, null, q.powerShot);
+      shootBall(p, q.power, q.curved, q.chip, null, q.powerShot, q.timed);
       const last = game.events[game.events.length - 1];
       if (last) last.text = `${p.name}의 원터치 슛!`;
     } else {
@@ -1490,26 +1620,49 @@
     return Math.min(2.3, Math.max(0.25, h));
   }
 
-  function shootBall(p, power, curved = false, chip = false, aimOverride = null, powerShot = false) {
+  // 슛이 노린 곳에서 벗어나는 정도(m): 능력치가 낮고, 멀고, 세게 찰수록 커진다.
+  // 전력 질주하며 차거나, 상대가 붙었거나, 몸이 골문을 등졌거나, 원터치로 차면 더 흔들린다.
+  function shotSpread(p, power, { curved = false, chip = false, powerShot = false } = {}) {
+    const goalX = dirOf(p.team) * HALF_L;
+    const goalDist = Math.hypot(goalX - p.x, p.y);
+    const opp = nearestOpponent(p);
+    const turn = Math.abs(angleDiff(Math.atan2(-p.y, goalX - p.x), p.heading));
+    let s = (2.7 - p.ovr * 0.021) * (0.4 + goalDist / 28) * (0.5 + power);
+    s *= powerShot ? 1.5 : curved ? (has(p, "finesse") ? 0.5 : 0.8) : chip ? 0.8 : 1;
+    s *= 1 + tiredness(p) * 0.3;
+    if (game.state !== "setpiece") {
+      s *= 1 + 0.35 * clamp((p.moving - 5.5) / 2.5, 0, 1) + 0.35 * clamp((turn - 0.9) / 1.2, 0, 1);
+      if (opp && opp.role !== "GK" && dist(p.x, p.y, opp.x, opp.y) < 1.6) s *= 1.25;
+      if (game.ball.owner !== p) s *= 1.15;
+    } else s *= 0.8; // 세워 놓고 차는 공은 더 정확하다
+    return s * aiMul(p, "shot");
+  }
+  // 가운데(0)가 가장 잦고 ±1.7을 넘지 않는 흔들림 (표준편차 약 0.7)
+  const wobble = () => (rand(-1, 1) + rand(-1, 1)) * 0.85;
+
+  // 옆으로 휘는 거리 = 회전 × spinDrift(비행 시간): 회전이 만드는 옆 가속도가 초당 1.2배씩 줄어드는 것까지 적분한 값
+  const spinDrift = (t) => t / 1.2 - (1 - Math.exp(-1.2 * t)) / 1.44;
+
+  function shootBall(p, power, curved = false, chip = false, aimOverride = null, powerShot = false, timed = false) {
+    const fromSpot = game.state === "setpiece"; // 차면 경기가 재개되므로 미리 기억한다
     const fkWall = game.state === "setpiece" && game.setPiece?.kind === "freekick" ? game.setPiece.wall : null; // 차기 전에 확인 (차면 경기가 재개됨)
     const goalX = dirOf(p.team) * HALF_L;
     const aim = aimOverride ?? (p === game.controlled ? readMoveInput().y : 0);
     const goalDist = Math.hypot(goalX - p.x, p.y);
-    // 정확도: 능력치가 낮고, 멀고, 세게 찰수록 노린 곳에서 벗어난다 (골대 밖으로 나갈 수도 있다). 파워 슛은 더 흔들린다.
-    const shaky = (1.25 - p.ovr / 100) * (0.6 + goalDist / 30) * (powerShot ? 1.35 : 1) * aiMul(p, "shot");
+    const spread = shotSpread(p, power, { curved, chip, powerShot }) * (timed ? 0.5 : 1);
     const zone = p === game.controlled && aimOverride == null ? shotZone(p, readMoveInput()) : null;
-    const aimY = (zone ? zone.y : shotAimY(p, aim)) + rand(-1, 1) * shaky * (0.6 + power * 0.9);
+    const aimY = (zone ? zone.y : shotAimY(p, aim)) + wobble() * spread;
     const dx = goalX - p.x;
     const dy = aimY - p.y;
     if (chip) {
-      // 칩슛: 골라인 1.5m 뒤에 떨어지도록 높이 띄운다.
-      const range = Math.hypot(dx, dy) + 1.5;
+      // 칩슛: 골라인 1.5m 뒤에 떨어지도록 높이 띄운다. 정확하지 않으면 길거나 짧다.
+      const range = Math.max(4, Math.hypot(dx, dy) + 1.5 + wobble() * (0.8 + spread * 1.5));
       const speed = clamp(range * 0.55 + power * 2, 10, 21);
       kickBall(p, dx, dy, speed, clamp(GRAVITY * range / (2 * speed), 4, 10), 0, 0.45, "chip");
       game.ball.chip = true;
     } else {
       // 파워 슛: 더 빠르고(+15%), 낮고 곧게 날아간다.
-      const speed = (14 + power * 19 + p.ovr * 0.05) * (curved ? 0.86 : powerShot ? 1.15 : 1);
+      const speed = (14 + power * 19 + p.ovr * 0.05) * (curved ? 0.86 : powerShot ? 1.15 : 1) * (has(p, "cannon") ? 1.07 : 1);
       const spin = curved ? Math.sign(dx) * Math.sign(aimY - p.y || 1) * 6.5 : 0;
       // 감아차기는 휘는 방향과 주발로 인사이드/아웃프런트(트리벨라)가 정해진다.
       // 오른발 인사이드는 공이 왼쪽으로 휜다 (진행 방향 기준). 반대로 휘어야 하면 바깥발로 찬다.
@@ -1523,17 +1676,25 @@
       if (power > 0.85) height += (power - 0.85) / 0.15 * rand(0.2, 1.5) * (1.3 - p.ovr / 100) * (0.7 + goalDist / 25);
       if (curved) height = Math.min(height, 1.8) + 0.2;
       if (powerShot) height = 0.25 + (height - 0.3) * 0.8;
+      height = Math.max(0.12, height + wobble() * spread * 0.4); // 높이도 흔들린다: 구석 위를 노리면 크로스바를 넘길 수 있다
       const flight = Math.hypot(dx, dy) / speed;
       const startZ = !game.ball.owner && game.ball.z > 0.35 ? Math.min(game.ball.z, 1.3) : 0.11;
       const needed = (height - startZ + 0.5 * GRAVITY * flight * flight) / flight;
       // 멀리서 약하게 찬 슛은 포물선 대신 낮게 튀며 굴러간다 (정점을 노린 높이 +1m로 제한).
       const lift = clamp(Math.min(needed, Math.sqrt(2 * GRAVITY * (Math.max(height, 0.5) + 1))), 0.3, 9);
-      kickBall(p, dx, dy - spin * 0.55, speed, lift, spin, powerShot ? Math.min(1, power + 0.15) : power, shotKind);
+      // 휘는 만큼 반대쪽으로 겨눠 차서, 골라인에서 노린 곳에 닿게 한다 (휘는 거리는 비행 시간에 따라 다르다).
+      kickBall(p, dx, dy - f * spin * spinDrift(flight), speed, lift, spin, powerShot ? Math.min(1, power + 0.15) : power, shotKind);
       // 아주 세게 찬 슛은 화면이 살짝 흔들린다. 파워 슛은 더 크게.
       if (powerShot) game.shake = { t: game.time, amp: 0.12 + power * 0.18 };
       else if (power > 0.75 && p.team === "home") game.shake = { t: game.time, amp: (power - 0.75) * 0.6 };
       game.kickFx = { t: game.time, x: p.x, y: p.y, kind: shotKind, power };
     }
+    game.ball.shot = { p, team: p.team, d: goalDist, kind: chip ? "chip" : curved ? "curl" : powerShot ? "power" : "shot", timed, fromSpot };
+    if (timed) {
+      game.timedFx = game.time;
+      say("완벽한 타이밍!", 2);
+      rumble(0.7, 160);
+    } else if (p === game.controlled) rumble(0.25 + power * 0.3, 90);
     if (fkWall) for (const w of fkWall) { w.jump = 0.6; w.jumpTop = 0.42; } // 직접 프리킥 슛이면 수비벽이 뛰어오른다
     p.shots++;
     if (game.practice && p.team === "home") game.practice.shots++;
@@ -1551,7 +1712,7 @@
     const b = game.ball;
     if (b.owner?.holding) return; // 골키퍼가 손에 든 공은 뺏을 수 없다.
     if (b.owner && b.owner.team !== p.team && dist(p.x, p.y, b.owner.x, b.owner.y) < (sliding ? 2.35 : 1.65)) {
-      const win = clamp(0.42 + (p.ovr - b.owner.ovr) * 0.02 + aiMul(p, "tackle"), 0.16, 0.86);
+      const win = clamp(0.42 + (p.ovr - b.owner.ovr) * 0.02 + aiMul(p, "tackle") + (has(p, "wall") ? 0.1 : 0) - (has(b.owner, "dribbler") ? 0.08 : 0), 0.16, 0.86);
       if (Math.random() < win) {
         const victim = b.owner;
         knockDown(victim, sliding ? 0.95 : 0.6);
@@ -1583,8 +1744,8 @@
     }
     b.owner = p;
     if (p.drib) p.drib.recv = null;
-    b.keeperRead = false;
-    b.pendingSave = null;
+    b.read = null;
+    b.shot = null;
     b.spin = 0;
     b.chip = false;
     b.passTarget = null;
@@ -1635,12 +1796,26 @@
     p.skill = null;
   }
 
+  // 정면 높은 공은 점프 정점에서 두 손으로 막는다. 쳐 낸 뒤에는 공을 따라 팔이 꺾이지 않게 목표를 고정한다.
+  function reachHighBall(p, y, z, time) {
+    p.jump = .6;
+    p.jumpTop = clamp(z - 1.91, .08, .65);
+    p.highSave = { y, z: Math.min(z, 2.6), rise: clamp(time - .02, .06, .19) };
+  }
+
+  function heldBallHeight(p) {
+    if (!p.highSave || !p.jump) return 1.05;
+    // 잡은 높이에서 착지할 때까지 공을 가슴으로 당긴다.
+    const u = clamp(p.jump / .32, 0, 1);
+    return lerp(1.05, p.highSave.z, u*u*(3-2*u));
+  }
+
   function gkCatch(p, text) {
     const b = game.ball;
     monHasBall(p);
     p.holding = true;
     p.decisionTimer = rand(0.8, 1.4);
-    b.z = 1.05;
+    b.z = heldBallHeight(p);
     if (text) game.events.push({ minute: matchMinute(), text: `${p.name} ${text}` });
   }
 
@@ -1658,8 +1833,8 @@
     b.noPickup = 0.2;
     b.spin = 0;
     b.chip = false;
-    b.keeperRead = false;
-    b.pendingSave = null;
+    b.read = null;
+    b.shot = null;
     b.hard = speed > 15;
     b.kickT = game.time;
     b.skipHead = null;
@@ -1692,11 +1867,13 @@
     if (shot && dGoal < 22) {
       // 헤딩슛: 골문 구석 아래로 내리꽂는다. 능력치가 낮을수록 빗나간다.
       const aim = user ? readMoveInput().y : (Math.random() < 0.5 ? -1 : 1);
-      const ty = clamp(aim * 2.6, -3, 3) + rand(-1, 1) * (1.35 - p.ovr / 100) * 2;
+      const miss = (1.45 - p.ovr / 100) * (0.6 + dGoal / 14) * aiMul(p, "shot");
+      const ty = clamp(aim * 2.4, -2.8, 2.8) + wobble() * miss * 1.7;
       const dx = goalX - p.x, dy = ty - p.y;
       const speed = 11 + p.ovr * 0.08;
       const t = Math.hypot(dx, dy) / speed;
-      redirectBall(p, dx, dy, speed, clamp((0.5 - b.z + 0.5 * GRAVITY * t * t) / t, -6, 4));
+      redirectBall(p, dx, dy, speed, clamp((Math.max(0.15, 0.7 + wobble() * miss) - b.z + 0.5 * GRAVITY * t * t) / t, -6, 5));
+      b.shot = { p, team: p.team, d: dGoal, kind: "header" };
       p.shots++;
       if (p.team === "home") game.stats.shotsMy++;
       else game.stats.shotsOpp++;
@@ -1738,11 +1915,13 @@
       p.bicycle = 0.8;
       p.jump = 0.6;
       p.jumpTop = 0.55;
-      const ty = clamp(readMoveInput().y * 2.4, -3, 3) + rand(-1.2, 1.2) * (1.4 - p.ovr / 100);
+      const miss = 1.6 - p.ovr / 100;
+      const ty = clamp(readMoveInput().y * 2.4, -3, 3) + wobble() * miss * 1.6;
       const dx = goalX - p.x, dy = ty - p.y;
       const speed = 17 + p.ovr * 0.08;
       const t = Math.hypot(dx, dy) / speed;
-      redirectBall(p, dx, dy, speed, clamp((1.1 - b.z + 0.5 * GRAVITY * t * t) / t, -4, 6));
+      redirectBall(p, dx, dy, speed, clamp((Math.max(0.2, 1.2 + wobble() * miss) - b.z + 0.5 * GRAVITY * t * t) / t, -4, 6));
+      b.shot = { p, team: p.team, d: dist(p.x, p.y, goalX, 0), kind: "bicycle" };
       p.heading = Math.atan2(-dy, -dx); // 몸은 골문 반대쪽을 본 채 뒤로 넘어간다.
       p.shots++;
       if (p.team === "home") game.stats.shotsMy++;
@@ -1763,7 +1942,8 @@
     if (b.owner || b.z < 1.0 || game.state !== "play") return;
     // 방금 공을 찬(헤딩한) 선수는 0.45초 동안 자기 공에 다시 닿지 않는다.
     const free = (p) => p.stun <= 0 && p.dive <= 0 && p.fall <= 0 && !(b.lastTouch === p && game.time - (b.kickT ?? -9) < 0.45) &&
-      !(b.skipHead?.player === p && game.time < b.skipHead.until) && !(b.passTarget && b.passFrom === p);
+      !(b.skipHead?.player === p && game.time < b.skipHead.until) && !(b.passTarget && b.passFrom === p) &&
+      !(b.read?.p === p && !b.read.loose); // 슛을 막는 중인 골키퍼는 머리로 걷어내거나 높은 공처럼 잡지 않는다
     // 0.22초 뒤 공이 머리 위 높이로 지나갈 선수는 미리 뛰어오른다.
     const t = 0.22;
     const fx = b.x + b.vx * t, fy = b.y + b.vy * t, fz = b.z + b.vz * t - 0.5 * GRAVITY * t * t;
@@ -1779,7 +1959,7 @@
     for (const p of game.players) {
       if (p.role !== "GK" || !inOwnBox(p) || !free(p) || b.lastTouch?.team === p.team) continue;
       if (b.z < 2.9 && dist(p.x, p.y, b.x, b.y) < 1.5) {
-        if (b.z > 2.1) { p.jump = 0.6; p.jumpTop = 0.5; }
+        if (b.z > 2.1) reachHighBall(p, b.y, b.z, .18);
         // 상대 공격수가 붙어 경합하면 잡지 못하고 주먹으로 쳐 내기도 한다.
         const rival = game.players.some((o) => o.team !== p.team && dist(o.x, o.y, b.x, b.y) < 1.5);
         if (rival && Math.random() < 0.4) {
@@ -1801,7 +1981,7 @@
     let winner = null, best = -Infinity;
     for (const p of contenders) {
       const score = p.ovr * 0.5 - dist(p.x, p.y, b.x, b.y) * 12 + (p.jump > 0 ? 8 : 0) +
-        (b.passTarget?.player === p ? 6 : 0) + (p.role !== "GK" && inOwnBox(p) ? 8 : 0) + rand(0, 22);
+        (b.passTarget?.player === p ? 6 : 0) + (has(p, "aerial") ? 7 : 0) + (p.role !== "GK" && inOwnBox(p) ? 8 : 0) + rand(0, 22);
       if (score > best) { best = score; winner = p; }
     }
     const teams = new Set(contenders.map((p) => p.team));
@@ -1838,8 +2018,7 @@
           b.lastTouch = winner;
           b.kickT = game.time;
           b.passFrom = b.passTarget = null;
-          b.keeperRead = false;
-          b.pendingSave = null;
+          b.read = null; // 방향이 바뀐 공은 골키퍼가 처음부터 다시 읽는다
           game.events.push({ minute: matchMinute(), text: `${winner.name}의 몸에 맞고 굴절됩니다.` });
         }
         return;
@@ -2027,7 +2206,7 @@
     game.offsideNote = game.cardNote = null;
     const name = (note ? note + " → " : "") + (sp.indirect ? "간접 프리킥" : SET_NAMES[kind]);
     const userTakes = team === "home" && (game.mode === "manager" || sp.taker === game.focus);
-    const hint = userTakes ? (kind === "penalty" ? "방향키로 노리고 D(K) 슛" : "S·W·A(J·L·I) 패스 · D(K) 슛") : (team === "home" ? game.myName : game.oppName);
+    const hint = kind === "penalty" && team === "away" ? "방향키로 골키퍼가 뛸 쪽을 고르세요" : userTakes ? (kind === "penalty" ? "방향키로 노리고 D(K) 슛" : "S·W·A(J·L·I) 패스 · D(K) 슛") : (team === "home" ? game.myName : game.oppName);
     showBanner(name, hint, 2);
     if (kind === "freekick" || kind === "penalty") sfx("whistle", kind === "penalty", kind === "penalty" ? 1 : 2);
     if (kind !== "goalkick" && kind !== "corner") game.events.push({ minute: matchMinute(), text: `${name} (${team === "home" ? game.myName : game.oppName})` });
@@ -2078,6 +2257,7 @@
       const l = Math.hypot(aim.x - sp.x, aim.y - sp.y) || 1;
       return { x: sp.x - (aim.x - sp.x) / l * 0.75, y: sp.y - (aim.y - sp.y) / l * 0.75 };
     }
+    if (game.shootout?.spots.has(p)) return game.shootout.spots.get(p);
     if (sp.targets.has(p)) return sp.targets.get(p);
     const attacking = p.team === sp.team;
     let a = anchorOf(p, game.ball);
@@ -2119,7 +2299,12 @@
     game.state = "setpiece";
     game.setPiece = sp;
     // 감독 모드에서는 우리 팀 키커를 직접 조작한다 (선수 모드는 내 선수가 키커일 때만).
-    if (t.team === "home" && game.mode === "manager") setControlled(t);
+    if (t.team === "home" && (game.mode === "manager" || game.shootout)) setControlled(t);
+    if (sp.kind === "penalty" && !(t.team === "home" && t === game.controlled)) {
+      // 상대·동료 키커: 찰 곳을 미리 정하고 몸을 살짝 그쪽으로 튼다. 열 번 중 세 번은 속임수다.
+      sp.aim = pickOne([-1, -0.7, 0.7, 1]);
+      sp.baseHeading = t.heading += Math.sign(sp.aim) * dirOf(sp.team) * (Math.random() < 0.7 ? 0.3 : -0.3);
+    }
     b.x = sp.x;
     b.y = sp.y;
     sp.userTakes = t === game.controlled && t.team === "home";
@@ -2166,7 +2351,7 @@
     const p = sp.taker;
     const goalX = goalXOf(sp.team);
     const dGoal = dist(p.x, p.y, goalX, 0);
-    if (sp.kind === "penalty") return shootBall(p, rand(0.6, 0.84), false, false, pickOne([-1, -0.7, 0.7, 1]));
+    if (sp.kind === "penalty") return shootBall(p, rand(0.6, 0.84), false, false, sp.aim ?? pickOne([-1, -0.7, 0.7, 1]));
     if (sp.kind === "freekick" && !sp.indirect && dGoal < 28 && Math.abs(p.y) < 18) {
       return shootBall(p, rand(0.66, 0.8), true, false, pickOne([-0.9, 0.9]));
     }
@@ -2181,18 +2366,23 @@
   /* ─────────────────────────── 룰 / 데드볼 ─────────────────────────── */
   // 기록용 분: 추가시간 중에는 45·90으로 고정한다.
   function matchMinute() {
-    return Math.max(1, Math.min(game.half === 1 ? 45 : 90, Math.round(game.clock)));
+    return Math.max(1, Math.min(HALF_END[game.half] || 120, Math.round(game.clock)));
   }
 
 
-  function recordReplay() {
+  function recordReplay(contact = false) {
     const buf = game.replayBuf;
-    if (buf.length && game.time - buf[buf.length - 1].t > 0.3) buf.length = 0;
-    if (buf.length && game.time - buf[buf.length - 1].t < 0.05) return;
+    if (buf.length) {
+      const age = game.time - buf[buf.length - 1].t;
+      if (age > .3) buf.length = 0;
+      else if (!contact && age < .05) return;
+      else if (age === 0) buf.pop(); // 같은 시각에 키를 놓았으면 공을 찬 순간으로 갱신한다.
+    }
     const b = game.ball;
     buf.push({
       t: game.time,
-      ball: [b.x, b.y, b.z],
+      ball: [b.x, b.y, b.z, b.vx, b.vy, b.vz, b.spin],
+      owner: b.owner, kickKind: b.kickKind, netHit: game.dead?.type === "goal" ? game.netHit : null,
       players: game.players.map((p) => REPLAY_FIELDS.map((k) => p[k] || 0)),
       kinds: game.players.map((p) => p.kickType || "pass"),
     });
@@ -2223,6 +2413,10 @@
     showBanner(`하이라이트 ${i + 1}/${game.highlights.length}`, g ? `${g.minute}' ${g.ownGoal ? "자책골" : g.name}${g.assist ? " (도움 " + g.assist + ")" : ""} · Enter 다음` : "Enter 다음", 99);
   }
 
+  // 정기 기록과 킥·득점 순간 사이를 연결하되 동작 시작 신호는 앞당기지 않는다.
+  const replayFlags = new Set(["holding", "diveDir", "diveHeight", "diveReach", "kickDur", "kickPower", "diveDur", "jumpTop", "highSave", "fallDur", "windupDur", "kickHigh",
+    "tapDur", "tapHit", "tapFoot", "tapType", "tapStyle", "tapVar", "shielding"]);
+  const replayTimers = new Set(["kickAnim", "tackle", "slide", "dive", "jump", "header", "chest", "bicycle", "fall", "windup", "tapT"]);
   function updateReplay(dt) {
     const r = game.replay;
     r.t += dt * 0.55; // 느린 화면
@@ -2230,16 +2424,34 @@
     const t0 = frames[0].t + r.t;
     let i = 0;
     while (i < frames.length - 1 && frames[i + 1].t <= t0) i++;
-    const fr = frames[i];
+    const fr = frames[i], next = frames[i + 1] || fr;
+    const u = next.t > fr.t ? clamp((t0-fr.t)/(next.t-fr.t), 0, 1) : 0;
     (r.list || game.players).forEach((p, j) => {
       if (!fr.players[j]) return;
-      REPLAY_FIELDS.forEach((k, n) => { p[k] = fr.players[j][n]; });
+      const from = fr.players[j], to = next.players[j] || from;
+      REPLAY_FIELDS.forEach((k, n) => {
+        const a = from[n], b = to[n];
+        if (a === b || replayFlags.has(k) || (replayTimers.has(k) && b > a)) p[k] = a;
+        else if (k === "heading") p[k] = a + angleDiff(b,a)*u;
+        else if (k === "gaitPhase") p[k] = (a + ((b-a+1.5)%1-.5)*u + 1)%1;
+        else p[k] = lerp(a,b,u);
+      });
       p.kickType = fr.kinds[j];
     });
-    r.u = (i + 1) / frames.length; // 진행도 (화면: 앞쪽 절반은 중계 각도, 뒤쪽은 골대 뒤 각도)
+    r.u = (i + u) / Math.max(1, frames.length - 1);
+    r.netHit = fr.netHit;
+    r.frameTime = t0;
     const b = game.ball;
-    b.owner = null;
-    [b.x, b.y, b.z] = fr.ball;
+    // 공이 발을 떠난 뒤의 속도와 회전을 앞선 드리블 장면에 섞지 않는다.
+    b.owner = fr.owner || null;
+    b.kickKind = fr.kickKind;
+    b.vx = fr.ball[3] || 0;
+    b.vy = fr.ball[4] || 0;
+    b.vz = fr.ball[5] || 0;
+    b.spin = fr.ball[6] || 0;
+    b.x = lerp(fr.ball[0], next.ball[0], u);
+    b.y = lerp(fr.ball[1], next.ball[1], u);
+    b.z = lerp(fr.ball[2], next.ball[2], u);
     if (i >= frames.length - 1) endReplay();
   }
 
@@ -2253,13 +2465,57 @@
     say("킥오프로 경기가 다시 시작됩니다.", 1);
   }
 
+  /* ─────────────────────────── 선수 교체 ─────────────────────────── */
+
+  // 경기장 위 선수 자리(p)에 후보(info)를 넣는다. 나간 선수의 기록은 평점용으로 따로 남긴다.
+  function substitute(p, info) {
+    const bench = game.bench[p.team];
+    const i = bench.indexOf(info);
+    if (i < 0 || game.subsLeft[p.team] <= 0 || p === game.focus || p.sentOff || game.shootout || (game.setPiece?.taker === p) || game.dead?.setPiece?.taker === p) return false;
+    bench.splice(i, 1);
+    game.subsLeft[p.team]--;
+    game.subbedOff.push({ ...p });
+    game.subs.push({ team: p.team, outId: p.playerId, inId: info.playerId, out: p.name, in: info.name, minute: matchMinute(), energy: Math.round(p.energy) });
+    Object.assign(p, {
+      name: info.name, num: info.num, ovr: info.ovr, stamina: info.stamina, playerId: info.playerId, skin: info.skin, hair: info.hair,
+      goals: 0, assists: 0, shots: 0, passes: 0, completed: 0, tackles: 0, saves: 0, yellow: 0, lastPass: null,
+      skill: null, stun: 0, fall: 0, windup: 0, windupAction: null, foolImmuneUntil: 0,
+    });
+    preparePlayer(p);
+    // 나간 선수가 한 패스가 새 선수의 도움으로 남지 않게 한다
+    if (game.ball.shot?.p === p) game.ball.shot = null;
+    if (game.ball.passFrom === p) game.ball.passFrom = null;
+    for (const q of game.players) if (q.lastPass?.from === p) q.lastPass = null;
+    stadium?.refreshPlayer?.(p);
+    const last = game.subs[game.subs.length - 1];
+    game.events.push({ minute: last.minute, text: `${p.team === "home" ? game.myName : game.oppName} 선수 교체: ${last.out} ↔ ${last.in}` });
+    addStoppage(0.3);
+    updateHUD(true);
+    return true;
+  }
+
+  // 감독 AI: 공이 멈춘 사이 58·70·80분(연장은 100분)에 가장 지친 선수를 바꾼다. 선수 모드는 우리 팀도 알아서 바꾼다.
+  const AUTO_SUB_AT = [58, 70, 80, 100];
+  function autoSubs() {
+    if (game.practice || game.shootout) return;
+    for (const team of game.mode === "player" ? ["away", "home"] : ["away"]) {
+      const at = AUTO_SUB_AT[game.autoSubAt[team]];
+      if (at == null || game.clock < at) continue;
+      game.autoSubAt[team]++;
+      const out = game.players.filter((p) => p.team === team && p.role !== "GK" && p !== game.focus && p.energy < 72).sort((a, c) => a.energy - c.energy)[0];
+      const field = out && game.bench[team].filter((s) => s.role !== "GK");
+      const info = field && (field.find((s) => s.role === out.role) || field[0]);
+      if (info) substitute(out, info);
+    }
+  }
+
   function addStoppage(minutes) {
     game.stoppage[game.half] = (game.stoppage[game.half] || 0) + minutes;
   }
 
   function stopActions() {
     for (const p of game.players) { p.skill = null; p.windup = 0; p.windupAction = null; }
-    game.ball.pendingSave = null;
+    game.ball.read = null;
     game.queued = null;
     game.passCharge = game.passPreview = null;
     game.chargeQueued = false;
@@ -2287,6 +2543,7 @@
   }
 
   function throwIn() {
+    if (game.shootout) return shootoutResult(false);
     const b = game.ball;
     const last = b.lastTouch;
     const team = last ? (last.team === "home" ? "away" : "home") : "home";
@@ -2294,9 +2551,14 @@
   }
 
   function restartBehind() {
+    if (game.shootout) return shootoutResult(false);
     const b = game.ball;
     if (["shot", "power", "finesse", "trivela", "chip"].includes(b.kickKind) && game.time - (b.kickT || 0) < 3) sfx("ooh"); // 아쉽게 빗나간 슛
     const last = b.lastTouch;
+    if (b.shot && last === b.shot.p) {
+      const over = b.z > GOAL_H && Math.abs(b.y) < GOAL_HALF + 0.6;
+      game.events.push({ minute: matchMinute(), text: `${last.name}의 슛이 ${over ? "크로스바를 넘어갑니다." : "골문을 빗나갑니다."}` });
+    }
     const attackingSide = teamAttacking(b.x > 0 ? 1 : -1);
     const sx = b.x > 0 ? 1 : -1, sy = Math.sign(b.y || 1);
     if (!last || last.team === attackingSide) {
@@ -2310,6 +2572,11 @@
 
   function scoreGoal(team) {
     const b = game.ball;
+    if (game.shootout) {
+      game.netHit = { side: Math.sign(b.x), y: b.y, z: b.z, t: game.time, power: clamp(Math.hypot(b.vx, b.vy) / 25, 0.4, 1.4) };
+      b.vx *= 0.45; b.vy *= 0.45; b.vz = Math.min(b.vz, 1.5); b.spin = 0;
+      return shootoutResult(true);
+    }
     if (b.indirectTaker && b.lastTouch === b.indirectTaker) {
       game.events.push({ minute: matchMinute(), text: "간접 프리킥이 아무도 맞지 않고 들어가 골로 인정되지 않습니다." });
       showBanner("노골", "간접 프리킥은 다른 선수가 닿아야 합니다", 1.8);
@@ -2318,26 +2585,36 @@
       return;
     }
     const last = b.lastTouch;
-    const ownGoal = !last || last.team !== team;
-    const scorer = last;
-    if (team === "home") {
-      game.score.my++;
-      game.stats.onTargetMy++;
-    } else {
-      game.score.opp++;
-      game.stats.onTargetOpp++;
-    }
+    // 슛이 수비에 맞고 굴절돼 들어가면 자책골이 아니라 슛한 선수의 골이다.
+    const deflected = last && last.team !== team && b.shot?.team === team;
+    const scorer = deflected ? b.shot.p : last;
+    const ownGoal = !deflected && (!last || last.team !== team);
+    if (team === "home") game.score.my++;
+    else game.score.opp++;
+    if (!ownGoal) { if (team === "home") game.stats.onTargetMy++; else game.stats.onTargetOpp++; }
     if (scorer && !ownGoal) scorer.goals++;
     if (game.practice && team === "home") game.practice.goals++;
     const lp = scorer && !ownGoal ? scorer.lastPass : null;
     const assister = lp && game.time - lp.t < 15 && lp.from && lp.from !== scorer && lp.from.team === scorer.team ? lp.from : null;
     if (assister) assister.assists = (assister.assists || 0) + 1;
+    const tally = game.tally;
+    tally.first = tally.first || team;
+    if (team === "home" && !ownGoal) {
+      const shot = b.shot?.p === scorer ? b.shot : null;
+      if (assister) tally.assisted++;
+      if (shot?.timed) tally.timed++;
+      if (shot?.kind === "curl") tally.curl++;
+      if (shot?.kind === "header") tally.header++;
+      if (shot?.d > 20) tally.long++;
+    }
+    rumble(team === "home" ? 1 : 0.4, 350);
     game.goals.push({
       team: team === "home" ? "my" : "opp",
       playerId: scorer?.playerId || null,
       name: scorer?.name || "선수",
       ownGoal,
       assist: assister?.name || null,
+      assistId: assister?.playerId || null,
       minute: matchMinute(),
     });
     game.events.push({
@@ -2356,6 +2633,8 @@
     sfx("net"); sfx("roar", team === "home" ? 1 : 0.65);
     // 공은 바로 멈추지 않고 골망 안으로 들어가 출렁이게 한다.
     game.netHit = { side: Math.sign(b.x), y: b.y, z: b.z, t: game.time, power: clamp(Math.hypot(b.vx, b.vy) / 25, 0.4, 1.4) };
+    // 직전 기록과 0.05초보다 가까워도 골라인을 넘은 순간은 반드시 남긴다.
+    recordReplay(true);
     b.vx *= 0.45;
     b.vy *= 0.45;
     b.vz = Math.min(b.vz, 1.5);
@@ -2404,6 +2683,7 @@
       return;
     }
     d.timer -= dt;
+    if (d.type !== "goal") autoSubs();
     if (d.type === "goal") settleInNet(dt);
     updateOfficials(dt);
     const scorer = d.type === "goal" ? d.scorer : null;
@@ -2430,6 +2710,8 @@
       p.vy = lerp(p.vy, (dy / (len || 1)) * spd, 1 - Math.exp(-5 * dt));
       advancePlayer(p, p.vx, p.vy, dt);
     }
+    // 골망 안에서 튕기는 구간까지 담고 긴 세리머니는 다시 재생하지 않는다.
+    if (d.type === "goal" && d.duration - d.timer <= .4) recordReplay();
     if (d.timer > 0) return;
 
     if (d.setPiece) {
@@ -2534,8 +2816,17 @@
     const tactic = p.team === "home" ? game.tactic : 0;
     const anchor = anchorOf(p, b, tactic);
 
-    if (p.role === "GK") {
-      if (b.owner === p) return { x: p.x, y: p.y };
+    if (isKeeper(p)) {
+      if (b.owner === p) return { x: clamp(p.x, 1.5 - HALF_L, HALF_L - 1.5), y: p.y };
+      // 슛을 읽는 중: 반응할 때까지는 자세를 잡고, 그다음 공이 올 자리로 옆걸음.
+      const read = b.read?.p === p && !b.read.done ? b.read : null;
+      if (read) return read.wait > 0 || read.wrong ? { x: p.x, y: p.y } : { x: read.x, y: read.y, pace: read.back ? 5.5 : 4.2 };
+      // 골키퍼 호출: 사용자가 부르면 공 가진 상대에게 달려든다 (우리 골문 24m 안).
+      if (p.team === "home" && game.time < game.keeperCall && b.owner?.team === "away") {
+        const own = -dirOf(p.team) * HALF_L, c = b.owner;
+        const reach = dist(own, 0, c.x, c.y) || 1, k = Math.min(1, 24 / reach);
+        return { x: own + (c.x + c.vx * 0.2 - own) * k, y: (c.y + c.vy * 0.2) * k, sprint: true };
+      }
       // 우리 페널티 박스로 떨어지는 높은 공은 나와서 잡는다.
       const drop = aerialSpot(b);
       // 골라인에서 9m·좌우 11m 안(골 에어리어 근처)으로 떨어지는 공만 나와서 잡는다.
@@ -2554,9 +2845,7 @@
           return { x: ogx + (rival.x - ogx) / dC * out, y: rival.y / dC * out };
         }
       }
-      const gx = (-dirOf(p.team)) * (HALF_L - 2.4);
-      const gy = clamp(b.y * 0.34, -2.8, 2.8);
-      return { x: gx, y: gy };
+      return keeperSpot(p, b);
     }
 
     if (!b.owner && b.passTarget?.player === p) return receiveSpot(b);
@@ -2702,8 +2991,8 @@
     p.decisionTimer = (dGoal < 28 ? rand(0.3, 0.7) : rand(0.5, 1.2)) * aiMul(p, "react");
     // 실제 경기처럼 가까울수록, 골문 정면일수록 슛한다. 34m 밖에서는 차지 않는다.
     // 앞이 비어 있으면(압박 없음) 중거리 슛을 더 자주 노린다.
-    const range = dGoal < 12 ? 0.95 : dGoal < 18 ? 0.8 : dGoal < 24 ? 0.55 : dGoal < 30 ? 0.24 : dGoal < 34 ? 0.08 : 0;
-    const angle = clamp(1 - Math.abs(p.y) / (Math.abs(goalX - p.x) + 4), 0.15, 1);
+    const range = dGoal < 12 ? 0.97 : dGoal < 18 ? 0.88 : dGoal < 24 ? 0.72 : dGoal < 30 ? 0.3 : dGoal < 34 ? 0.1 : 0;
+    const angle = clamp(1.1 - Math.abs(p.y) / (Math.abs(goalX - p.x) + 5), 0.15, 1);
     const space = pressure > 5 ? 1.3 : 1;
     if (Math.random() < range * angle * space) {
       const power = clamp(rand(0.55, 0.84) + (dGoal - 15) * 0.006, 0.5, 0.9);
@@ -2714,7 +3003,7 @@
       const chip = keeperOut && dGoal < 24 && pick < 0.35;
       const curved = !chip && dGoal > 16 && pick < 0.32;
       const powerShot = !chip && !curved && dGoal > 18 && pressure > 4 && pick < 0.5;
-      const aimSide = -Math.sign(p.y || 1) * rand(0.45, 1);
+      const aimSide = -Math.sign(p.y || 1) * rand(0.65, 0.95);
       aiWindup(p, powerShot ? 0.28 : 0.22, () => shootBall(p, power, curved, chip, aimSide, powerShot));
       return;
     }
@@ -2894,7 +3183,8 @@
       // 조깅 이하로 거의 바로 뒤쪽 자리를 잡을 때는 몸을 돌리지 않고 공을 보며 뒷걸음질한다.
       const backstep = look != null && direction != null && wanted < 4.2 && Math.abs(angleDiff(direction, look)) > 2.45;
       // 멈추는 중(아직 빠른 속도)에는 공 쪽으로 돌지 않고, 속도가 줄어든 뒤에 돈다.
-      facingBall = look != null && (backstep || (direction == null && previousSpeed < 1.6));
+      // 골키퍼(p.strafe)는 옆으로 자리를 옮길 때도 공을 마주 본다 → 몸을 던지는 방향이 뒤집히지 않는다.
+      facingBall = look != null && (p.strafe || backstep || (direction == null && previousSpeed < 1.6));
       if (facingBall) direction = look;
       else if (direction != null && previousSpeed > 2) {
         // 달리는 중에는 몸이 실제 이동 방향보다 45° 넘게 먼저 돌지 않는다 (몸과 발이 함께 돈다).
@@ -2959,10 +3249,21 @@
     p.kickAnim = Math.max(0, (p.kickAnim || 0) - dt);
     p.stun = Math.max(0, p.stun - dt);
     p.jump = Math.max(0, (p.jump || 0) - dt);
+    if (!p.jump && p.highSave) p.highSave = null;
     p.header = Math.max(0, (p.header || 0) - dt);
     p.chest = Math.max(0, (p.chest || 0) - dt);
     p.bicycle = Math.max(0, (p.bicycle || 0) - dt);
     p.fall = Math.max(0, (p.fall || 0) - dt);
+  }
+
+  // 다이빙: 공이 올 때까지 날아가고, 그 뒤에는 잔디에 미끄러지다 멈춘다.
+  function diveMotion(p, dt) {
+    if (p.diveFly == null) return;
+    if (p.dive <= 0) { p.diveFly = null; return; }
+    p.x = clamp(p.x + p.diveVx * dt, -HALF_L + 0.2, HALF_L - 0.2);
+    p.y += p.diveVy * dt;
+    p.diveFly -= dt;
+    if (p.diveFly <= 0) { const k = Math.exp(-9 * dt); p.diveVx *= k; p.diveVy *= k; }
   }
 
   function updatePlayers(dt) {
@@ -2974,7 +3275,12 @@
     for (const p of game.players) {
       if (p.stun > 0 || p.dive > 0) {
         p.skill = null;
+        diveMotion(p, dt);
         advancePlayer(p, 0, 0, dt);
+        continue;
+      }
+      if (game.shootout && p !== game.shootout.keeper) { // 승부차기: 골키퍼 말고는 제자리
+        advancePlayer(p, 0, 0, dt, Math.atan2(b.y - p.y, b.x - p.x));
         continue;
       }
       if (p.skill) {
@@ -2983,7 +3289,7 @@
         continue;
       }
 
-      if (p === controlled) {
+      if (p === controlled && !game.shootout) {
         if (game.queued && b.owner === p && !p.drib?.recv) runQueued(p);
         const incoming = !b.owner && b.passTarget?.player === p;
         const ri = game.receiveInput;
@@ -3069,6 +3375,7 @@
         if (b.owner === p) speed *= 0.9;
         else if (chasing) speed *= 1.12;
         if (target.sprint) speed *= 1.15;
+        if (target.pace) speed = target.pace;
         const marking = p.role === "DEF" && b.owner && b.owner.team !== p.team;
         const urgent = b.owner === p || chasing || b.passTarget?.player === p || p.role === "GK" || marking || !!target.sprint;
         let vel;
@@ -3084,6 +3391,7 @@
           vel = { vx: dx * pace, vy: dy * pace };
         }
         const look = b.owner === p || chasing ? null : Math.atan2(b.y - p.y, b.x - p.x);
+        p.strafe = isKeeper(p) && b.owner !== p && Math.hypot(vel.vx, vel.vy) < 5;
         advancePlayer(p, vel.vx, vel.vy, dt, look);
         p.stamina = clamp(p.stamina + (distance < 0.6 ? 6 : 1.4) * dt, 4, 100);
 
@@ -3095,7 +3403,7 @@
           p.tackle = 0.38;
           const protectedBall = b.owner === controlled && held("protect");
           // 1:1 경합은 능력치 차이로 갈린다. 볼 보호 중이면 훨씬 어렵다.
-          const duel = clamp(0.3 + (p.ovr - b.owner.ovr) * 0.012, 0.15, 0.5);
+          const duel = clamp(0.3 + (p.ovr - b.owner.ovr) * 0.012 + (has(p, "wall") ? 0.07 : 0) - (has(b.owner, "dribbler") ? 0.07 : 0), 0.12, 0.52);
           if (Math.random() < 0.06) {
             // 무리한 몸싸움은 반칙이 된다.
             const victim = b.owner;
@@ -3134,12 +3442,217 @@
         const d = Math.hypot(dx, dy);
         if (d > 0.001 && d < 1.15) {
           const push = (1.15 - d) * 0.4;
-          a.x -= (dx / d) * push;
-          a.y -= (dy / d) * push;
-          c.x += (dx / d) * push;
-          c.y += (dy / d) * push;
+          // 공을 안은 골키퍼는 밀리지 않고 상대만 밀려난다 (골문 안으로 밀려 들어가 자책골이 되지 않게).
+          if (!a.holding) { a.x -= (dx / d) * push; a.y -= (dy / d) * push; }
+          if (!c.holding) { c.x += (dx / d) * push; c.y += (dy / d) * push; }
         }
       }
+    }
+  }
+
+  // 떠 있거나 구르는 공을 dt초만큼 움직인다 (휨 · 중력 · 튐 · 잔디 구르기). 골키퍼가 궤적을 내다볼 때도 같은 식을 쓴다.
+  function flyBall(b, dt) {
+    const speed = Math.hypot(b.vx, b.vy);
+    if (b.spin && speed > 1) {
+      const bend = b.spin * dt / speed;
+      const vx = b.vx;
+      b.vx = vx * Math.cos(bend) - b.vy * Math.sin(bend);
+      b.vy = vx * Math.sin(bend) + b.vy * Math.cos(bend);
+      b.spin *= Math.exp(-1.2 * dt);
+    }
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    b.z += b.vz * dt - GRAVITY * dt * dt / 2;
+    b.vz -= GRAVITY * dt;
+    if (b.z <= 0.11) {
+      b.z = 0.11;
+      if (b.vz < -1.5) {
+        b.vz *= -0.43;
+        b.vx *= 0.82;
+        b.vy *= 0.82;
+      } else {
+        b.vz = 0;
+        // 땅에서 구르는 공: 구름 저항 + 속도² 끌림 (비 오는 날은 덜 느려진다)
+        const roll = speed > 0 ? rollSpeedAfter(speed, dt) / speed : 0;
+        b.vx *= roll;
+        b.vy *= roll;
+      }
+    }
+  }
+
+  /* ─────────────────────────── 골키퍼 선방 ─────────────────────────── */
+
+  // 공이 앞으로 날아가 x = planeX를 지날 때의 시간·위치 (휨·튐·구르기 포함). 거기까지 못 가면 null.
+  function ballAt(planeX, maxT = 2.5) {
+    const { x, y, z, vx, vy, vz, spin } = game.ball;
+    const f = { x, y, z, vx, vy, vz, spin }, side = Math.sign(planeX - x), h = 1 / 60;
+    for (let t = 0; t < maxT; t += h) {
+      const px = f.x, py = f.y, pz = f.z;
+      flyBall(f, h);
+      if ((planeX - f.x) * side <= 0) {
+        const u = clamp((planeX - px) / ((f.x - px) || 1), 0, 1);
+        return { t: t + h * u, y: lerp(py, f.y, u), z: lerp(pz, f.z, u) };
+      }
+      if (f.vx * side < 1) return null;
+    }
+    return null;
+  }
+
+  // 각 좁히기: 공과 두 골대를 잇는 각의 한가운데 선 위에 선다. 가까운 쪽으로 쏠리면 먼 쪽 골대가 통째로 빈다.
+  function keeperSpot(p, b) {
+    const gx = -dirOf(p.team) * HALF_L;
+    const dx = Math.max(1, Math.abs(gx - b.x));
+    const dTop = Math.hypot(dx, b.y - GOAL_HALF), dBot = Math.hypot(dx, b.y + GOAL_HALF);
+    const my = GOAL_HALF - 2 * GOAL_HALF * dTop / (dTop + dBot); // 각의 이등분선이 골라인과 만나는 점
+    const d = Math.hypot(dx, b.y - my);
+    const out = Math.min(clamp(0.9 + d * 0.09, 1.2, 3), d * 0.5);
+    // 골라인 근처 측면에서는 가까운 골대에 붙어 버리지 않게 한다 (크로스·컷백에 먼 쪽이 비지 않게).
+    return { x: gx - Math.sign(gx) * Math.max(0.8, dx / d * out), y: clamp(my + (b.y - my) / d * out, -2.7, 2.7) };
+  }
+
+  // 슛을 읽는다: 반응 시간을 뺀 나머지 시간에 손이 닿는 거리(cover)와 공이 지나갈 곳까지의 거리(need)를 비교해 막을지 정한다.
+  // 그래서 멀리서 약하게 찬 슛은 잘 막고, 가까이서 구석으로 빠르게 찬 슛은 막기 어렵다.
+  // loose: 슛이 아닌데 골문으로 흘러오는 공(패스·크로스). 따라가서 막되, 평소처럼 줍거나 잡을 수 있고 선방·유효 슈팅으로 세지 않는다.
+  function readShot(p) {
+    const b = game.ball, side = -dirOf(p.team), goalX = side * HALF_L;
+    const goal = ballAt(goalX), penalty = b.penalty != null;
+    const onTarget = !!goal && Math.abs(goal.y) <= GOAL_HALF + 0.3 && goal.z <= GOAL_H + 0.25;
+    if (!onTarget && !penalty) return null; // 골문을 벗어나는 공은 보내 준다
+    let planeX = p.x, at = (p.x - b.x) * side > 0.2 ? ballAt(p.x) : null;
+    if (!at) return null; // 이미 골키퍼 뒤로 넘어간 공
+    let back = 0;
+    if (at.z > 2.5) { // 키를 넘기는 공: 골라인으로 물러나며 막는다
+      planeX = goalX - side * 0.35;
+      back = Math.abs(planeX - p.x);
+      at = ballAt(planeX) || goal;
+    }
+    const speed = Math.hypot(b.vx, b.vy);
+    const gk = aiMul(p, "gk") + (has(p, "cat") ? 0.03 : 0);
+    const shooter = b.shot?.p;
+    const closeUp = shooter ? clamp(1 - (dist(shooter.x, shooter.y, p.x, p.y) - 5) / 7, 0, 1) : 0;
+    let react = clamp(0.28 - (p.ovr - 60) * 0.0028, 0.16, 0.32) - gk * 0.6 + rand(-0.03, 0.03);
+    // 앞에 선수가 서 있으면 공이 늦게 보인다.
+    for (const o of game.players) {
+      if (o === p || o === shooter) continue;
+      const u = (o.x - b.x) / ((p.x - b.x) || 1);
+      if (u > 0.05 && u < 0.9 && Math.abs(lerp(b.y, p.y, u) - o.y) < 0.7) { react += 0.05; break; }
+    }
+    // 가까운 슛은 차는 자세를 보고 미리 움직이기도 한다.
+    if (Math.random() < 0.22 + closeUp * 0.25 + (p.ovr - 70) * 0.006) react *= 0.3;
+    react += Math.max(p.dive, p.stun); // 아직 넘어져 있으면 일어난 다음에야 반응한다 (쳐 낸 공을 다시 차면 막기 어렵다)
+    if (b.shot?.timed) react += 0.04; // 제대로 맞은 슛은 읽기 어렵다
+    let need = Math.abs(at.y - p.y), save, wrong = 0;
+    if (b.penalty != null) {
+      // 페널티킥: 골키퍼는 미리 고른 방향(왼쪽·가운데·오른쪽)으로 뛴다. 틀리면 막을 수 없다.
+      const ballSide = Math.abs(at.y) < 0.9 ? 0 : Math.sign(at.y);
+      react = 0.05;
+      if (!onTarget) save = false; // 골문을 벗어나는 공: 몸은 던지지만 선방으로 세지 않는다
+      if (b.penalty !== ballSide) { save = false; wrong = b.penalty || 9; }
+      b.penalty = null;
+    }
+    // 키를 넘긴 공은 뒷걸음질로 골라인까지 돌아가는 시간이 먼저 든다 → 골키퍼가 나와 있을수록 칩슛이 잘 통한다.
+    const time = Math.max(0, at.t - react - (back ? back / 5 + 0.1 : 0));
+    const cover = 0.6 + closeUp * 0.5 + 0.8 * Math.min(1, time / 0.3) + (4.6 + (p.ovr - 70) * 0.03) * Math.max(0, time - 0.06);
+    const hard = need + Math.max(0, at.z - 1.75) * 0.9 + (at.z < 0.35 ? 0.12 : 0) + Math.abs(b.spin || 0) * 0.075; // 휘는 공은 읽기 어렵다
+    const quality = clamp(0.84 + (p.ovr - 72) * 0.006 + gk + (need < 0.7 ? 0.08 : 0) + clamp(time - 0.35, 0, 0.4) * 0.3, 0.6, 0.98) - clamp((speed - 29) * 0.012, 0, 0.14);
+    if (save == null) save = Math.random() < quality / (1 + Math.exp((hard - cover) / 0.35));
+    return { p, back, loose: !b.shot && !penalty, x: planeX, y: at.y, z: at.z, t: at.t, need, save, wrong, short: save ? 0 : clamp(hard - cover, 0.25, 1.1),
+      wait: Math.min(react, at.t * 0.7), dived: false, done: false };
+  }
+
+  // 몸 던지기: 공이 도착하는 순간(r.t)에 손이 공까지 가도록 날아간다. 막지 못하는 슛이면 손끝이 모자란다.
+  function keeperDive(p, r) {
+    const HANDS = 1.45; // 몸을 다 뻗었을 때 몸 중심에서 손까지 (m)
+    let dy = r.y - p.y;
+    if (r.wrong) dy = (r.wrong === 9 ? 0 : r.wrong * 2.4) - p.y;
+    const t = Math.max(0.1, r.t);
+    const travel = clamp(Math.abs(dy) - HANDS - r.short, 0, 7 * t);
+    r.dived = true;
+    if (Math.abs(dy) < 0.3 && r.wrong) return; // 가운데를 지키기로 했다: 그대로 서 있는다
+    p.heading = Math.atan2(game.ball.y - p.y, game.ball.x - p.x);
+    p.diveDir = Math.sin(Math.atan2(dy, 0.01) - p.heading) >= 0 ? 1 : -1; // +1 = 골키퍼의 왼쪽
+    // 손을 뻗을 높이와 거리만 기록한다. 빗나간 슛도 공을 따라 반대편으로 팔을 꺾지 않는다.
+    p.diveHeight = clamp(r.z, .145, 2.5);
+    p.diveReach = clamp(Math.abs(dy) - travel - r.short, .08, HANDS);
+    p.dive = p.diveDur = clamp(r.t + 0.42, 0.5, 0.95);
+    p.highSave = null;
+    p.diveFly = t;
+    p.diveVx = clamp((r.x - p.x) / t, -3, 3);
+    p.diveVy = Math.sign(dy) * travel / t;
+    p.vx = p.vy = 0;
+    if (r.z > 1.2) { p.jump = 0.6; p.jumpTop = clamp((r.z - 0.9) * 0.7, 0.15, 0.95); } // 높은 공은 뛰어올라 손을 뻗는다
+  }
+
+  // 막은 공이 어디로 가는지: 품에 안기 · 크로스바 위로 · 골대 밖으로 · 옆으로 쳐 내기
+  function resolveSave(p, r) {
+    const b = game.ball, side = -dirOf(p.team);
+    const speed = Math.hypot(b.vx, b.vy);
+    if (r.loose) { gkCatch(p, "골키퍼가 공을 잡아냅니다."); return; }
+    p.saves++;
+    if (p.team === "home") { game.stats.savesMy++; game.stats.onTargetOpp++; }
+    else { game.stats.savesOpp++; game.stats.onTargetMy++; }
+    const catchable = r.need < 0.85 ? clamp(1.35 - (speed - 14) / 24 + (p.ovr - 70) * 0.008, 0.12, 0.97) : speed < 22 ? 0.3 : 0;
+    if (b.z < 2.3 && Math.random() < catchable) {
+      p.dive = Math.min(p.dive, 0.14); // 공을 안고 바로 일어난다
+      gkCatch(p, "골키퍼가 슛을 잡아냅니다.");
+      return;
+    }
+    const toLine = Math.max(0.3, HALF_L - Math.abs(b.x));
+    const wide = Math.sign(r.dived ? r.y - p.y || b.y : b.y || rand(-1, 1)) || 1;
+    let text;
+    if (b.z > 1.75 && Math.random() < 0.7) {
+      b.vx = side * Math.max(7, Math.abs(b.vx) * 0.3); b.vy *= 0.4;
+      const t = toLine / Math.abs(b.vx);
+      b.vz = Math.max(5.5, (GOAL_H + 0.45 - b.z) / t + GRAVITY * t / 2);
+      text = "손끝으로 크로스바 위로 쳐 냅니다!";
+    } else if (Math.abs(b.y) > 1.9 && Math.random() < 0.5) {
+      const out = Math.sign(b.y);
+      b.vx = side * Math.max(4, Math.abs(b.vx) * 0.2);
+      b.vy = out * Math.max(rand(6, 9), (GOAL_HALF + 0.7 - Math.abs(b.y)) / (toLine / Math.abs(b.vx))); b.vz = 2;
+      text = "몸을 날려 골대 밖으로 쳐 냅니다!";
+    } else {
+      // 골문 앞이 아니라 옆쪽으로 쳐 낸다. 아주 센 공은 앞으로 흐르기도 한다.
+      b.vx *= -rand(0.12, 0.3); b.vy = wide * rand(3.5, 8.5); b.vz = rand(1.6, 3.2);
+      text = pickOne(["골키퍼의 환상적인 선방!", "골키퍼가 주먹으로 쳐 냅니다!"]);
+    }
+    b.spin = 0;
+    b.hard = false;
+    b.noPickup = 0.15;
+    b.passFrom = b.passTarget = null; // 막힌 공을 원래 패스 자리로 받으러 가지 않게 한다.
+    b.lastTouch = p;
+    b.shot = null;
+    sfx("ooh");
+    game.events.push({ minute: matchMinute(), text: `${p.name} ${text}` });
+  }
+
+  // 날아오는 슛마다: 반응 → 옆걸음으로 따라가기 → 몸 던지기 → 막기
+  function updateKeepers(dt) {
+    const b = game.ball;
+    for (const p of game.players) {
+      if (!isKeeper(p)) continue;
+      let r = b.read?.p === p ? b.read : null;
+      if (!r) {
+        // 우리 편이 보낸 공(백패스)은 막지 않고 그냥 받는다. 상대 슛이 우리 수비에 맞고 굴절된 공은 막는다.
+        const hostile = b.lastTouch?.team !== p.team || (b.shot && b.shot.team !== p.team);
+        if (!hostile || b.vx * -dirOf(p.team) < 5) continue;
+        r = readShot(p);
+        if (!r) continue;
+        b.read = r;
+      }
+      if (r.done) continue;
+      r.t -= dt;
+      r.wait -= dt;
+      if (r.wait <= 0 && !r.dived) {
+        const gap = Math.abs(r.y - p.y) - 1.45;
+        // 거의 정면으로 오는 공은 서서 막는다.
+        if ((r.wrong || r.need > 0.75) && (r.wrong || r.t <= clamp(Math.max(0, gap) / 5 + 0.18, 0.2, 0.45))) keeperDive(p, r);
+        else if (r.need <= 0.75 && r.z > 1.7 && r.t <= 0.3 && !(p.jump > 0)) reachHighBall(p, r.y, r.z, r.t);
+      }
+      if ((b.x - r.x) * -dirOf(p.team) < -0.3 && r.t > 0) continue; // 아직 골키퍼 앞까지 오지 않았다
+      r.done = true;
+      // 물러나다 늦었거나 자리를 잡지 못해 손이 닿지 않으면 막지 못한다.
+      if (r.save && (Math.abs(b.y - p.y) > (r.dived ? 2.2 : 1.1) || Math.abs(b.x - p.x) > 1.6)) r.save = false;
+      if (r.save) { resolveSave(p, r); if (b.owner) return; }
     }
   }
 
@@ -3186,6 +3699,7 @@
         if (r.t > 0.15 && gd > 1.3 && r.gd != null && gd > r.gd) {
           d.recv = null;
           b.owner = null;
+          b.shot = r.shot; // 못 받고 지나간 공은 여전히 상대의 슛이다 (골키퍼가 막으러 간다)
           b.noPickup = 0.25;
           b.lastTouch = o;
           return;
@@ -3381,7 +3895,8 @@
         b.vx = d.vx;
         b.vy = d.vy;
       }
-      if (!d.recv) { b.z = hands ? 1.05 : 0.11; b.vz = 0; }
+      if (!d.recv) { b.z = hands ? heldBallHeight(o) : 0.11; b.vz = 0; }
+      if (hands) b.x = clamp(b.x, 0.3 - HALF_L, HALF_L - 0.3); // 손에 든 공은 골라인을 넘지 않는다
       b.rot += dist(b.x, b.y, previousX, previousY) / 0.11;
       if (Math.abs(b.x) > HALF_L || Math.abs(b.y) > HALF_W + 0.25) {
         b.owner = null;
@@ -3392,37 +3907,14 @@
         b.owner = null;
         o.holding = false;
         b.lastTouch = o;
-        b.keeperRead = false;
+        b.read = null;
+        if (d.recv) { b.shot = d.recv.shot; d.recv = null; } // 너무 빨라 받지 못한 슛: 상대의 슛으로 계속 친다
       }
       return;
     }
 
     const speed = Math.hypot(b.vx, b.vy);
-    if (b.spin && speed > 1) {
-      const bend = b.spin * dt / speed;
-      const vx = b.vx;
-      b.vx = vx * Math.cos(bend) - b.vy * Math.sin(bend);
-      b.vy = vx * Math.sin(bend) + b.vy * Math.cos(bend);
-      b.spin *= Math.exp(-1.2 * dt);
-    }
-    b.x += b.vx * dt;
-    b.y += b.vy * dt;
-    b.z += b.vz * dt - GRAVITY * dt * dt / 2;
-    b.vz -= GRAVITY * dt;
-    if (b.z <= 0.11) {
-      b.z = 0.11;
-      if (b.vz < -1.5) {
-        b.vz *= -0.43;
-        b.vx *= 0.82;
-        b.vy *= 0.82;
-      } else {
-        b.vz = 0;
-        // 땅에서 구르는 공: 구름 저항 + 속도² 끌림 (비 오는 날은 덜 느려진다)
-        const roll = speed > 0 ? rollSpeedAfter(speed, dt) / speed : 0;
-        b.vx *= roll;
-        b.vy *= roll;
-      }
-    }
+    flyBall(b, dt);
     b.rot += speed * dt / 0.11;
     b.trail = b.trail || [];
     if (Math.hypot(b.vx, b.vy) > 6) {
@@ -3432,79 +3924,8 @@
       b.trail.shift();
     }
 
-    // 골키퍼 선방
-    for (const p of game.players) {
-      if (p.role !== "GK") continue;
-      const toward = b.vx * dirOf(p.team) < -6;
-      // 막기로 정한 공은 키퍼 앞까지 실제로 날아왔을 때 튕겨 낸다 (허공에서 튕기지 않게).
-      if (b.pendingSave === p) {
-        const reached = (b.x - p.x) * Math.sign(b.vx || 1) > -0.5 || dist(p.x, p.y, b.x, b.y) < 1.1;
-        if (reached) {
-          b.pendingSave = null;
-          p.saves++;
-          if (p.team === "home") game.stats.savesMy++;
-          else game.stats.savesOpp++;
-          // 정면으로 온 느린 슛은 튕겨 내지 않고 품에 안는다.
-          if (speed < 24 && dist(p.x, p.y, b.x, b.y) < 1.2 && b.z < 2.2) {
-            p.dive = 0;
-            gkCatch(p, "골키퍼가 슛을 잡아냅니다.");
-            continue;
-          }
-          // 선방 종류: 크로스바 근처 높은 공은 손끝으로 크로스바 위로, 구석 공은 골대 밖으로, 그 밖은 앞으로 쳐 낸다.
-          let saveText;
-          if (b.z > 1.85 && Math.random() < 0.65) {
-            b.vx *= 0.3; b.vy *= 0.4; b.vz = 5.5;
-            saveText = "손끝으로 크로스바 위로 쳐 냅니다!";
-          } else if (Math.abs(b.y) > 2.2 && Math.random() < 0.55) {
-            b.vx *= 0.22; b.vy = Math.sign(b.y) * rand(6, 9); b.vz = 2;
-            saveText = "몸을 날려 골대 밖으로 쳐 냅니다!";
-          } else {
-            b.vx *= -0.32; b.vy = rand(-7, 7); b.vz = 2.6;
-            saveText = pickOne(["골키퍼의 환상적인 선방!", "골키퍼가 주먹으로 쳐 냅니다!"]);
-          }
-          b.noPickup = 0.15;
-          b.passTarget = null; // 막힌 공을 원래 패스 자리로 받으러 가지 않게 한다.
-          b.lastTouch = p;
-          sfx("ooh");
-          game.events.push({ minute: matchMinute(), text: `${p.name} ${saveText}` });
-        }
-        continue;
-      }
-      // 우리 편이 마지막으로 찬 공(백패스)은 막지 않고 그냥 받는다.
-      if (!toward || p.dive > 0 || b.keeperRead || b.lastTouch?.team === p.team) continue;
-      if (dist(p.x, p.y, b.x, b.y) < 3.2 && b.z < 2.8) {
-        const sp = speed || 1;
-        const t = clamp(((p.x - b.x) * b.vx + (p.y - b.y) * b.vy) / (sp * sp), 0, 1);
-        const cx = b.x + b.vx * t, cy = b.y + b.vy * t;
-        const reach = dist(p.x, p.y, cx, cy);
-        if (reach > 2.6) continue; // 아직 멀리 지나간다. 휘어 들어오면 다음에 다시 본다.
-        // 공이 키퍼 옆을 지나가는 가장 가까운 거리(reach)로 한 번만 판단한다.
-        b.keeperRead = true;
-        // 공 쪽으로 몸을 던진다 (diveDir +1 = 키퍼의 왼쪽).
-        p.diveDir = Math.sin(Math.atan2(cy - p.y, cx - p.x) - p.heading) >= 0 ? 1 : -1;
-        p.dive = 0.5;
-        const lunge = Math.min(5, reach * 3.2) / (reach || 1);
-        p.vx = (cx - p.x) * lunge;
-        p.vy = (cy - p.y) * lunge;
-        if (b.penalty != null) {
-          // 페널티킥: 골키퍼는 미리 고른 방향(왼쪽·가운데·오른쪽)으로 뛴다. 틀리면 막을 수 없다.
-          const guess = b.penalty;
-          b.penalty = null;
-          const ballSide = Math.abs(cy) < 0.9 ? 0 : Math.sign(cy);
-          if (guess !== 0) {
-            const gy = guess * 2.4;
-            p.diveDir = Math.sin(Math.atan2(gy - p.y, 0.01) - p.heading) >= 0 ? 1 : -1;
-            p.vx = 0;
-            p.vy = Math.sign(gy - p.y) * 4.5;
-          } else p.dive = 0;
-          if (guess !== ballSide) continue;
-        }
-        // 머리 위로 떨어지는 칩슛·아주 빠른 슛은 막기 어렵다.
-        const base = clamp(0.5 + p.ovr * 0.004, 0.72, 0.9) + aiMul(p, "gk");
-        const chance = base * clamp(1.15 - reach / 2.2, 0, 1) * (b.chip && b.z > 1.6 ? 0.4 : 1) * (sp > 28 ? 0.85 : 1);
-        if (Math.random() < chance) b.pendingSave = p;
-      }
-    }
+    updateKeepers(dt);
+    if (b.owner) return;
 
     if (b.noPickup <= 0) {
       let best = null;
@@ -3513,6 +3934,7 @@
       const shielded = b.assist && b.passFrom && b.passTarget && speed > 3.5;
       for (const p of game.players) {
         if (b.passFrom === p && speed > 1.5) continue;
+        if (isKeeper(p) && (p.dive > 0 || (b.read?.p === p && !b.read.loose && speed > 7))) continue; // 날아오는 슛은 updateKeepers가 정한다
         const d = dist(p.x, p.y, b.x, b.y);
         if (shielded && p.team !== b.passFrom.team && d > 0.5) continue;
         const reach = b.assist && b.passTarget?.player === p ? 1.9 : 1.4;
@@ -3535,11 +3957,13 @@
           b.vz = Math.min(2.5, speed * 0.08);
           b.noPickup = 0.3;
           b.lastTouch = best;
+          if (b.shot && b.shot.team !== best.team) game.events.push({ minute: matchMinute(), text: `${best.name}, 몸으로 슛을 막아 냅니다!` });
+          const blocked = !!b.shot; // b.shot은 그대로 둔다: 맞고 굴절돼 들어가면 슛한 선수의 골
           b.passFrom = null;
           b.passTarget = null;
-          b.keeperRead = false; // 튕겨 나간 공도 골키퍼가 다시 판단한다.
+          b.read = null; // 튕겨 나간 공도 골키퍼가 다시 판단한다.
           b.hard = false;
-          if (best.team === "home") game.events.push({ minute: matchMinute(), text: `${best.name}의 첫 터치가 길었습니다.` });
+          if (best.team === "home" && !blocked) game.events.push({ minute: matchMinute(), text: `${best.name}의 첫 터치가 길었습니다.` });
           best = null;
         }
       }
@@ -3558,7 +3982,7 @@
         }
         if (!fromMate) game.passStreak[best.team === "home" ? "away" : "home"] = 0;
         // 감독 모드의 조작 전환은 monHasBall이 맡는다. 선수 모드는 늘 내 선수만 조작한다.
-        const inc = { vx: b.vx, vy: b.vy, vz: b.vz, z: b.z };
+        const inc = { vx: b.vx, vy: b.vy, vz: b.vz, z: b.z, shot: b.shot };
         monHasBall(best);
         b.assist = false;
         // 받기: 공을 발로 끌어오지 않는다. 공은 오던 대로 굴러와 발에 닿고, 그때 첫 터치를 한다 (updateBall의 d.recv).
@@ -3566,7 +3990,7 @@
         d.active = false;
         const reachIn = dist(b.x, b.y, best.x, best.y);
         if (!best.holding && reachIn > 0.55) {
-          d.recv = { vx: inc.vx, vy: inc.vy, vz: inc.vz, t: 0 };
+          d.recv = { vx: inc.vx, vy: inc.vy, vz: inc.vz, t: 0, shot: inc.shot };
           b.vx = inc.vx; b.vy = inc.vy; b.vz = inc.vz; b.z = inc.z;
           // 받는 동작(trap): 공이 오는 쪽 발로 받는다. 시작 시점은 updateBall이 공이 닿을 때까지 남은 시간으로 매 프레임 맞춘다.
           const sideIn = -(b.x - best.x) * Math.sin(best.heading) + (b.y - best.y) * Math.cos(best.heading);
@@ -3606,7 +4030,7 @@
     b.vx *= -0.55;
     if (postHit) b.vy = -Math.sign(b.y) * Math.abs(b.vy) * 0.4 + rand(-2, 2);
     if (barHit) b.vz = -Math.abs(b.vz) * 0.4 - 1;
-    b.spin = 0; b.passTarget = null; b.keeperRead = false; b.pendingSave = null;
+    b.spin = 0; b.passTarget = null; b.read = null;
     sfx("post"); sfx("ooh");
     game.events.push({ minute: matchMinute(), text: barHit ? "크로스바를 맞고 나옵니다!" : "골대를 맞고 나옵니다!" });
   }
@@ -3655,7 +4079,7 @@
       let z = chip ? 2.1 : zoneHeight(zone.vz, game.charge);
       if (fin && !mod) z = Math.min(z, 1.8) + 0.2;
       game.shotAim = { x: dirOf(cp.team) * HALF_L, y: zone.y, z: Math.min(2.3, z), power: game.charge, hz: zone.hz, vz: zone.vz,
-        curve: fin && !mod ? Math.sign(zone.y - cp.y || 1) : 0, from: { x: game.ball.x, y: game.ball.y }, setPiece: game.state === "setpiece" };
+        spread: shotSpread(cp, game.charge, { curved: fin && !mod, chip, powerShot: fin && mod }), curve: fin && !mod ? Math.sign(zone.y - cp.y || 1) : 0, from: { x: game.ball.x, y: game.ball.y }, setPiece: game.state === "setpiece" };
     } else game.shotAim = null;
     // 미리 입력 취소: 시간 초과, 다른 선수가 공을 잡음, 공이 더 이상 나에게 오지 않음
     const comingToMe = (b) => b.owner === game.controlled || (!b.owner && b.passTarget?.player === game.controlled);
@@ -3688,12 +4112,20 @@
       game.introT -= step;
       updateCommentary();
       if (game.introT <= 0) {
-        game.state = "play";
         hideBanner();
+        if (game.cfg.shootoutOnly) { startShootout(); return; }
+        game.state = "play";
         say("주심의 휘슬과 함께 킥오프!", 2);
+        if (game.missions.length) setTimeout(() => game && say(`오늘의 도전 과제: ${game.missions.map((m) => m.text).join(" · ")}`, 2), 3200);
         sfx("whistle", false, 1);
         if (isTouch() && window.innerHeight > window.innerWidth) setTimeout(() => game && say("📱 가로로 돌리면 경기장이 더 넓게 보입니다", 1), 2800);
       }
+      return;
+    }
+    if (game.shootout && !game.result && game.state !== "setpiece") { // 끝난 뒤의 하이라이트는 아래 replay가 맡는다
+      updateShootout(step);
+      updateCommentary();
+      updateHUD(false);
       return;
     }
     if (game.practice && (game.state === "replay" || game.state === "dead")) { updatePractice(); if (game.state === "play") return; }
@@ -3725,16 +4157,18 @@
 
     // 경기 시계: 45·90분이 되면 추가시간을 알리고, 추가시간까지 뛴다.
     if (!game.practice) game.clock += step * (90 / game.matchSeconds); // 연습 모드는 시계가 멈춘다
-    const halfEnd = game.half === 1 ? 45 : 90;
+    const halfEnd = HALF_END[game.half];
     if (game.clock >= halfEnd && game.added == null) {
-      const base = game.half === 1 ? rand(0.6, 2) : rand(1.2, 3);
-      game.added = clamp(Math.round(base + game.stoppage[game.half]), 1, 7);
-      showBanner(`추가시간 +${game.added}분`, game.half === 1 ? "전반 종료 전" : "경기 종료 전", 1.8);
-      game.events.push({ minute: halfEnd, text: `추가시간 ${game.added}분` });
+      const extra = game.half > 2;
+      const base = extra ? rand(0, 1) : game.half === 1 ? rand(0.6, 2) : rand(1.2, 3);
+      game.added = clamp(Math.round(base + game.stoppage[game.half]), extra ? 0 : 1, extra ? 3 : 7);
+      if (game.added) {
+        showBanner(`추가시간 +${game.added}분`, `${HALF_NAME[game.half]} 종료 전`, 1.8);
+        game.events.push({ minute: halfEnd, text: `추가시간 ${game.added}분` });
+      }
     }
     if (game.added != null && game.clock >= halfEnd + game.added) {
-      if (game.half === 1) startHalftime();
-      else finishMatch();
+      endHalf();
       return;
     }
 
@@ -3743,6 +4177,8 @@
     }
 
     updatePlayers(step);
+    updateEnergy(step);
+    if (held("through") && game.ball.owner?.team === "away" && game.time < game.keeperCall) game.keeperCall = Math.max(game.keeperCall, game.time + 0.2);
     if (game.state === "play") { updateDuels(step); updateKeeperRush(); updateAdvantage(); }
     // 관중 소리: 공이 골문에 가까울수록 커진다
     { const b = game.ball; const near = Math.max(0, 1 - (HALF_L - Math.abs(b.x)) / 30) * (Math.abs(b.y) < 20 ? 1 : 0.6); window.KickruSound?.setExcitement(near); }
@@ -3800,7 +4236,10 @@
     if (dist(gk.x, gk.y, c.x, c.y) > 1.5 || game.time < (gk.smotherAt || 0)) return;
     gk.smotherAt = game.time + 1.4;
     gk.diveDir = Math.sin(Math.atan2(c.y - gk.y, c.x - gk.x) - gk.heading) >= 0 ? 1 : -1;
-    gk.dive = 0.5;
+    gk.dive = gk.diveDur = 0.5;
+    gk.diveHeight = .15;
+    gk.diveReach = .86;
+    gk.diveFly = null; // 제자리에서 발밑으로 (앞서 날아가던 속도가 남아 있지 않게)
     const win = clamp(0.38 + (gk.ovr - c.ovr) * 0.02 + aiMul(gk, "gk"), 0.15, 0.75);
     if (Math.random() < win) {
       if (inOwnBox(gk)) gkCatch(gk, "골키퍼가 발밑으로 몸을 던져 공을 잡아냅니다!");
@@ -3808,33 +4247,175 @@
     } else game.events.push({ minute: matchMinute(), text: `${c.name}, 골키퍼를 제칩니다!` });
   }
 
+  const HALF_END = { 1: 45, 2: 90, 3: 105, 4: 120 };
+  const HALF_NAME = { 1: "전반", 2: "후반", 3: "연장 전반", 4: "연장 후반", 5: "승부차기" };
+  // 한 하프가 끝났을 때: 토너먼트 경기는 비기면 연장전(15분씩), 그래도 비기면 승부차기.
+  function endHalf() {
+    const level = game.score.my === game.score.opp;
+    if (game.half === 1 || game.half === 3 || (game.half === 2 && game.knockout && level)) startHalftime();
+    else if (game.half === 4 && level) startShootout();
+    else finishMatch();
+  }
+
   function startHalftime() {
     sfx("whistle", true, 2);
     stopActions();
     game.state = "halftime";
     game.charging = false;
-    game.halfTimer = 6.5;
+    game.halfTimer = game.half === 1 ? 6.5 : 4.5;
     game.setPiece = null;
-    game.clock = 45;
+    game.clock = HALF_END[game.half];
+    for (const p of game.players) p.energy = Math.min(100, p.energy + 6);
     const b = game.ball;
     b.owner = null;
     b.vx = b.vy = b.vz = 0;
     const total = Math.max(1, game.possession.home + game.possession.away);
     const poss = Math.round(game.possession.home / total * 100);
-    showBanner("HALF TIME", `${game.score.my} : ${game.score.opp} · 점유율 ${poss}% · 슈팅 ${game.stats.shotsMy}:${game.stats.shotsOpp} · Enter로 후반 시작 (진영 교체)`, 6.4);
+    const title = game.half === 1 ? "HALF TIME" : game.half === 2 ? "연장전" : "연장 전반 종료";
+    showBanner(title, `${game.score.my} : ${game.score.opp} · 점유율 ${poss}% · 슈팅 ${game.stats.shotsMy}:${game.stats.shotsOpp} · Enter로 ${HALF_NAME[game.half + 1]} 시작 (진영 교체)`, game.halfTimer - 0.1);
   }
 
   function startSecondHalf() {
     sfx("whistle", false, 1);
-    game.half = 2;
-    game.clock = 45;
+    game.clock = HALF_END[game.half];
+    game.half++;
     game.added = null;
-    game.sideSign = -1; // 후반에는 진영을 바꾼다.
+    game.sideSign = game.half % 2 ? 1 : -1; // 하프마다 진영을 바꾼다.
     hideBanner();
-    resetPositions(game, "away");
+    resetPositions(game, game.half % 2 ? "home" : "away");
     setCameraView(game.cameraView); // 선수 뒤 시점의 앞 방향도 바뀐다.
     game.state = "play";
-    showBanner("후반전", "진영을 바꿔 시작합니다", 1.6);
+    showBanner(HALF_NAME[game.half], "진영을 바꿔 시작합니다", 1.6);
+  }
+
+  // 체력: 뛴 만큼 줄어든다. 90분을 뛰면 40~50쯤 남고, 60 아래부터 느려진다. 교체로 새 다리를 넣을 수 있다.
+  function updateEnergy(dt) {
+    if (game.practice) return;
+    const drain = 112 / game.matchSeconds;
+    for (const p of game.players) {
+      if (p.role === "GK") continue;
+      const effort = clamp(p.moving / p.baseSpeed, 0, 1.3);
+      p.energy = Math.max(15, p.energy - effort * effort * drain * dt * (has(p, "engine") ? 0.6 : 1));
+      // 지친 비율이 바뀐 만큼만 곱한다 (다른 곳에서 정한 속도를 덮어쓰지 않게)
+      const pace = 1 - tiredness(p) * 0.12;
+      p.speed *= pace / p.pace;
+      p.pace = pace;
+      p.stamina = Math.min(p.stamina, 30 + p.energy * 0.7);
+    }
+  }
+
+  /* ─────────────────────────── 승부차기 ─────────────────────────── */
+
+  const SHOOTOUT_X = HALF_L - 11;
+  function startShootout() {
+    const g = game;
+    sfx("whistle", true, 2);
+    stopActions();
+    Object.assign(g, { half: 5, added: null, setPiece: null, dead: null, replay: null, advantage: null, charging: false });
+    const order = (team) => g.players.filter((p) => p.team === team && p.role !== "GK").sort((a, c) => c.ovr - a.ovr);
+    const s = g.shootout = Object.assign(Modes.createShootout(Math.random() < 0.5 ? "home" : "away"), {
+      order: { home: order("home"), away: order("away") }, wait: 2.4, flight: 0, keeper: null, spots: new Map(),
+      // 승부차기의 슛·선방은 경기 기록에 넣지 않는다: 끝나면 이때 값으로 되돌린다.
+      stats: { ...g.stats }, own: g.players.map((p) => [p, p.shots, p.saves]),
+    });
+    if (g.focus && g.focus.role !== "GK" && s.order.home.includes(g.focus)) s.order.home = [g.focus, ...s.order.home.filter((p) => p !== g.focus)];
+    g.state = "shootout";
+    placeShootout(s.turn);
+    showBanner("승부차기", `${s.turn === "home" ? g.myName : g.oppName} 먼저 · 상대가 찰 때는 방향키로 골키퍼가 뛸 쪽을 고르세요`, 2.6);
+    updateHUD(true);
+  }
+
+  // 다음 키커 준비: 늘 같은 골문(+x)을 쓰고, 나머지 선수는 센터서클에 늘어선다.
+  function placeShootout(team) {
+    const s = game.shootout, b = game.ball;
+    game.sideSign = team === "home" ? 1 : -1; // 차는 팀이 +x 골문을 향하게 한다
+    s.spots.clear();
+    // 막는 팀 골키퍼. 퇴장당해 없으면 수비수가 대신 선다.
+    const rest = game.players.filter((p) => p.team !== team);
+    s.keeper = rest.find((p) => p.role === "GK") || rest.find((p) => p.role === "DEF") || rest[0];
+    let i = 0;
+    for (const p of game.players) {
+      if (p === s.keeper) s.spots.set(p, { x: HALF_L - 0.4, y: 0 });
+      else if (p.role === "GK") {
+        s.spots.set(p, { x: SHOOTOUT_X - 2, y: 18 });
+      } else {
+        const side = p.team === "home" ? -1 : 1;
+        s.spots.set(p, { x: 1.5 + side * 0.8, y: side * (2 + (i++ % 10) * 0.75) });
+      }
+    }
+    for (const p of game.players) {
+      const a = s.spots.get(p);
+      Object.assign(p, { x: a.x, y: a.y, vx: 0, vy: 0, moving: 0, dive: 0, diveFly: null, jump: 0, highSave: null, stun: 0, fall: 0, holding: false, slide: 0, kick: 0, skill: null, cheer: null });
+      p.heading = p === s.keeper ? Math.PI : 0;
+    }
+    Object.assign(b, { owner: null, x: SHOOTOUT_X, y: 0, z: 0.11, vx: 0, vy: 0, vz: 0, spin: 0, read: null, shot: null, penalty: null, passFrom: null, passTarget: null, trail: [] });
+    game.netHit = null;
+    setCameraView(game.cameraView);
+  }
+
+  function nextPenalty() {
+    const s = game.shootout, team = s.turn;
+    placeShootout(team);
+    const list = s.order[team].filter((p) => !p.sentOff);
+    const taker = list[s.kicks[team].length % list.length];
+    s.flight = 0; s.shown = false;
+    const sp = { kind: "penalty", team, x: SHOOTOUT_X, y: 0, taker, indirect: false, targets: new Map() };
+    if (team === "away") game.controlled = s.keeper; // 상대가 찰 때는 우리 골키퍼가 되어 막는다
+    enterSetPiece(sp);
+    if (team === "away") sp.aiAt = game.time + rand(1.8, 2.8);
+    const n = s.kicks[team].length + 1;
+    showBanner(`${n > 5 ? "서든데스" : n + "번째 키커"} · ${taker.name}`, team === "home" ? "방향키로 노리고 D(K) 슛 · 초록 구간에서 놓으면 정확" : "방향키로 골키퍼가 뛸 쪽 선택 · 키커의 몸 방향을 보세요", 1.8);
+  }
+
+  function shootoutResult(scored) {
+    const s = game.shootout;
+    if (!s || s.shown) return;
+    s.shown = true;
+    const team = s.turn;
+    Modes.recordKick(s, scored);
+    s.wait = s.winner ? 3 : 1.7;
+    game.state = "shootout";
+    game.charging = false;
+    game.setPiece = null;
+    const mine = team === "home";
+    if (scored) { sfx("net"); sfx("roar", mine ? 0.9 : 0.5); rumble(mine ? 0.8 : 0.3, 220); } else sfx("ooh");
+    showBanner(scored ? "골!" : mine ? "실축!" : "막았습니다!", `승부차기 ${Modes.made(s.kicks.home)} : ${Modes.made(s.kicks.away)}`, 1.5);
+    if (s.winner) say(`승부차기 끝에 ${s.winner === "home" ? game.myName : game.oppName}이(가) 이깁니다!`, 3);
+    updateHUD(true);
+  }
+
+  function updateShootout(dt) {
+    const s = game.shootout, b = game.ball;
+    if (game.state === "play") {
+      updatePlayers(dt);
+      updateBall(dt);
+      if (game.state !== "play") return; // 골이나 아웃으로 이미 판정했다
+      s.flight += dt;
+      // 골키퍼가 막았거나, 골대를 맞고 나왔거나, 멈춘 공은 실축. 다시 찰 수 없다.
+      const back = s.flight > 0.25 && b.vx < 0.5;
+      if (b.owner || b.lastTouch === s.keeper || back || s.flight > 3) shootoutResult(false);
+      return;
+    }
+    // 결과를 보여 주는 동안에도 공과 골키퍼는 마저 움직인다.
+    for (const p of game.players) { diveMotion(p, dt); advancePlayer(p, 0, 0, dt); }
+    if (game.netHit) settleInNet(dt);
+    else if (!b.owner && Math.hypot(b.vx, b.vy) > 0.2) flyBall(b, dt);
+    s.wait -= dt;
+    if (s.wait > 0) return;
+    if (!s.winner) { nextPenalty(); return; }
+    Object.assign(game.stats, s.stats);
+    for (const [p, shots, saves] of s.own) { p.shots = shots; p.saves = saves; }
+    game.pens = { my: Modes.made(s.kicks.home), opp: Modes.made(s.kicks.away) };
+    finishMatch();
+  }
+
+  // 페널티킥 때 골키퍼가 뛸 쪽(-1·0·1). 상대가 차면 사용자가 누른 방향키를 따르고, 안 누르면 아무 쪽이나.
+  function penaltyGuess(team) {
+    if (team === "away") {
+      const input = readMoveInput();
+      if (Math.hypot(input.x, input.y) > 0.3) return Math.abs(input.y) > 0.35 ? Math.sign(input.y) : 0;
+    }
+    return pickOne([-1, 0, 1]);
   }
 
   /* ─────────────────────────── 렌더링 ─────────────────────────── */
@@ -4373,6 +4954,9 @@
     tag.classList.toggle("is-shot", game.charging);
     tag.classList.toggle("is-over", game.charging && game.charge >= 0.85); // 공이 뜰 수 있는 구간
     dom.tagFill.style.width = `${Math.round(Math.max(0, gauge) * 100)}%`;
+    const sweet = game.charging && game.sweet;
+    dom.tagSweet.hidden = !sweet;
+    if (sweet) { dom.tagSweet.style.left = `${sweet.from * 100}%`; dom.tagSweet.style.width = `${(sweet.to - sweet.from) * 100}%`; }
   }
 
   function drawScene() {
@@ -4438,25 +5022,38 @@
     game.lastHud = now;
 
     dom.score.textContent = `${game.score.my} : ${game.score.opp}`;
-    const minute = game.state === "finished" ? 90 : Math.min(90, Math.floor(game.clock));
-    const halfEnd = game.half === 1 ? 45 : 90;
+    const full = game.half > 2 ? 120 : 90;
+    const halfEnd = HALF_END[game.half] || 120;
+    const minute = game.state === "finished" ? full : Math.min(halfEnd, Math.floor(game.clock));
     dom.clock.textContent = game.state !== "finished" && game.clock > halfEnd && game.state !== "halftime"
       ? `${halfEnd}+${Math.max(1, Math.ceil(game.clock - halfEnd))}'`
       : `${minute}'`;
-    dom.half.textContent = game.state === "finished" ? "종료" : game.half === 1 ? "전반" : "후반";
-    if (game.added != null && game.state !== "finished" && game.state !== "halftime") dom.half.textContent += ` +${game.added}`;
+    dom.half.textContent = game.state === "finished" ? "종료" : HALF_NAME[game.half];
+    renderPens();
+    if (game.added && game.state !== "finished" && game.state !== "halftime") dom.half.textContent += ` +${game.added}`;
 
     const c = game.controlled;
     if (c) {
       dom.focusName.textContent = c.name;
       dom.focusNum.textContent = c.num;
-      dom.focusPos.textContent = `${c.pos} · OVR ${c.ovr}`;
+      const trait = Modes.TRAITS[c.trait];
+      dom.focusPos.textContent = `${c.pos} · OVR ${c.ovr}${c.cond ? " " + c.cond.icon : ""}${trait ? ` · ${trait.icon} ${trait.name}` : ""}`;
       dom.stamina.style.width = `${Math.round(c.stamina)}%`;
       dom.stamina.style.background = c.stamina > 55 ? "#34d399" : c.stamina > 30 ? "#fbbf24" : "#f87171";
     }
     if (!game.charging) dom.power.style.width = "0%";
 
     updateRadar();
+  }
+
+  // 승부차기 현황: ● 성공 ✕ 실패 ○ 남은 킥
+  function renderPens() {
+    const s = game.shootout;
+    dom.pens.hidden = !s;
+    if (!s) return;
+    const row = (k) => { const n = Math.max(5, s.kicks.home.length, s.kicks.away.length); return Array.from({ length: n }, (_, i) => `<i class="${k[i] == null ? "" : k[i] ? "is-in" : "is-out"}"></i>`).join(""); };
+    const html = `<span>${row(s.kicks.home)}</span><b>${Modes.made(s.kicks.home)} : ${Modes.made(s.kicks.away)}</b><span>${row(s.kicks.away)}</span>`;
+    if (dom.pens.dataset.html !== html) dom.pens.innerHTML = dom.pens.dataset.html = html;
   }
 
   function updatePowerBar() {
@@ -4555,6 +5152,13 @@
 
   function openPausePanel() {
     if (!game || game.state === "finished") return;
+    if (game.result) { // 하이라이트를 보던 중: 결과 화면으로 돌아간다 (진 경기를 나가기로 지울 수 없게)
+      game.replay = null;
+      hideBanner();
+      game.state = "finished";
+      showFinishPanel();
+      return;
+    }
     game.paused = true;
     window.KickruSound?.suspend();
     window.speechSynthesis?.cancel();
@@ -4565,9 +5169,11 @@
       <p>${shorten(game.myName, 14)} ${game.score.my} : ${game.score.opp} ${shorten(game.oppName, 14)} · ${Math.floor(game.clock)}'</p>
       <div class="arc-panel-actions">
         <button type="button" class="arc-btn is-primary" data-panel="resume">▶ 계속 뛰기</button>
-        <button type="button" class="arc-btn" data-panel="restart">🔁 처음부터</button>
+        ${canSub() ? `<button type="button" class="arc-btn" data-panel="subs">🔄 선수 교체 (${game.subsLeft.home}장 남음)</button>` : ""}
+        ${game.cfg.noRestart ? "" : '<button type="button" class="arc-btn" data-panel="restart">🔁 처음부터</button>'}
         <button type="button" class="arc-btn is-ghost" data-panel="quit">✕ 경기 나가기</button>
       </div>
+      ${missionList(game.missions)}
       <div class="arc-layouts" role="radiogroup" aria-label="조작 방식">
         <span>조작 방식</span>
         ${Object.entries(LAYOUTS).map(([id, l]) =>
@@ -4580,7 +5186,7 @@
           `<button type="button" class="arc-layout${sec === game.matchSeconds ? " is-on" : ""}" role="radio" aria-checked="${sec === game.matchSeconds}" data-length="${sec}">${label}</button>`
         ).join("")}
       </div>
-      <div class="arc-layouts" role="group" aria-label="연습 모드">
+      <div class="arc-layouts" role="group" aria-label="연습 모드" ${game.cfg.noRestart ? "hidden" : ""}>
         <span>연습</span>
         ${Object.entries(DRILLS).map(([k, l]) => `<button type="button" class="arc-layout${game.practice?.drill === k ? " is-on" : ""}" data-drill="${k}">${l}</button>`).join("")}
         ${game.practice ? '<button type="button" class="arc-layout" data-drill="">경기로 돌아가기</button>' : ""}
@@ -4655,6 +5261,7 @@
       btn.addEventListener("click", () => {
         const act = btn.dataset.panel;
         if (act === "resume") closePanel();
+        else if (act === "subs") openSubPanel();
         else if (act === "restart") restartMatch();
         else if (act === "quit") quitMatch();
       });
@@ -4668,6 +5275,38 @@
         openPausePanel();
       });
     });
+  }
+
+  const canSub = () => game.mode === "manager" && !game.practice && !game.shootout && game.subsLeft.home > 0 && game.bench.home.length > 0;
+
+  // 교체 화면: 나갈 선수와 들어올 선수를 하나씩 고른다. 지친 선수가 위에 온다.
+  function openSubPanel() {
+    let out = null, inn = null;
+    const field = game.players.filter((p) => p.team === "home").sort((a, c) => a.energy - c.energy);
+    const label = (p) => { const t = Modes.TRAITS[p.trait]; return `${p.pos} ${esc(shorten(p.name, 8))} · ${p.ovr}${p.energy != null ? ` · 체력 ${Math.round(p.energy)}` : ""}${t ? " " + t.icon : ""}`; };
+    const draw = () => {
+      dom.panel.innerHTML = `
+        <h2>🔄 선수 교체</h2>
+        <p>${game.subsLeft.home}장 남음 · 나갈 선수와 들어올 선수를 고르세요</p>
+        <div class="arc-subs">
+          <div><h4>나갈 선수</h4>${field.map((p, i) => `<button type="button" class="arc-layout${out === p ? " is-on" : ""}" data-out="${i}">${label(p)}</button>`).join("")}</div>
+          <div><h4>후보</h4>${game.bench.home.map((s, i) => `<button type="button" class="arc-layout${inn === s ? " is-on" : ""}" data-in="${i}">${label(s)}</button>`).join("")}</div>
+        </div>
+        <div class="arc-panel-actions">
+          <button type="button" class="arc-btn is-primary" data-sub="ok" ${out && inn ? "" : "disabled"}>교체하기</button>
+          <button type="button" class="arc-btn is-ghost" data-sub="back">← 돌아가기</button>
+        </div>`;
+      dom.panel.querySelectorAll("[data-out]").forEach((b) => b.addEventListener("click", () => { out = field[b.dataset.out]; draw(); }));
+      dom.panel.querySelectorAll("[data-in]").forEach((b) => b.addEventListener("click", () => { inn = game.bench.home[b.dataset.in]; draw(); }));
+      dom.panel.querySelector('[data-sub="back"]').addEventListener("click", openPausePanel);
+      dom.panel.querySelector('[data-sub="ok"]').addEventListener("click", () => {
+        // 골키퍼 자리에는 골키퍼만, 필드에는 필드 선수만
+        if ((out.role === "GK") !== (inn.role === "GK")) { dom.panel.querySelector("p").textContent = "골키퍼는 골키퍼끼리만 바꿀 수 있습니다"; return; }
+        if (!substitute(out, inn)) { dom.panel.querySelector("p").textContent = "지금은 이 선수를 바꿀 수 없습니다 (세트피스를 차는 선수)"; return; }
+        if (canSub()) openSubPanel(); else openPausePanel();
+      });
+    };
+    draw();
   }
 
   function closePanel() {
@@ -4702,7 +5341,7 @@
     const goalX = dir * HALF_L;
     const gk = game.players.find((p) => p.team === "away" && p.role === "GK");
     if (gk) Object.assign(gk, { x: goalX - dir * 1.5, y: 0, vx: 0, vy: 0, holding: false, dive: 0, stun: 0, fall: 0 });
-    Object.assign(b, { owner: null, vx: 0, vy: 0, vz: 0, z: 0.11, spin: 0, passTarget: null, passFrom: null, pendingSave: null, keeperRead: false, offside: null });
+    Object.assign(b, { owner: null, vx: 0, vy: 0, vz: 0, z: 0.11, spin: 0, passTarget: null, passFrom: null, read: null, shot: null, offside: null });
     const score = `골 ${pr.goals} / 슛 ${pr.shots} · Esc로 다른 연습`;
     if (pr.drill === "freekick") {
       const d = rand(20, 30), y = rand(-14, 14);
@@ -4745,10 +5384,11 @@
 
   // 선수별 평점 (4.0 ~ 10.0): 골·도움·슛·패스·태클·선방, 카드, 실점(수비·골키퍼), 경기 결과
   function playerRatings() {
-    const all = [...game.players, ...game.sentOff].filter((p) => p.team === "home" || p.team === "away");
+    const all = [...game.players, ...game.sentOff, ...game.subbedOff].filter((p) => p.team === "home" || p.team === "away");
     const conceded = { home: game.score.opp, away: game.score.my };
     if (game.mySide === "away") { conceded.home = game.score.my; conceded.away = game.score.opp; }
-    const won = { home: game.score.my > game.score.opp ? 1 : game.score.my === game.score.opp ? 0 : -1 };
+    const pens = game.pens ? game.pens.my - game.pens.opp : 0;
+    const won = { home: Math.sign(game.score.my - game.score.opp || pens) };
     won.away = -won.home;
     return all.map((p) => {
       const c = conceded[p.team];
@@ -4800,20 +5440,43 @@
         : null,
       rating: Math.round(focusRating * 10) / 10,
       ratings: playerRatings().map(({ name, team, role, rating }) => ({ name, team, role, rating })),
-      minutes: 90,
+      minutes: game.half > 2 ? 120 : 90,
+      pens: game.pens,
+      won: my > opp || (my === opp && !!game.pens && game.pens.my > game.pens.opp),
+      subs: game.subs.filter((s) => s.team === "home"),
+      energy: [...game.players, ...game.sentOff].filter((p) => p.team === "home" && p.playerId).map((p) => ({ playerId: p.playerId, energy: Math.round(p.energy) })),
     };
   }
 
+  // 도전 과제 판정: 직접 뛴 동안 넣고 내준 점수로만 본다 (이어받은 경기의 앞선 점수는 빼고).
+  function judgeMissions(res) {
+    const start = game.cfg.startScore || {};
+    const ctx = { my: res.myScore - (Number(start.my) || 0), opp: res.oppScore - (Number(start.opp) || 0), won: res.won, stats: res.stats, tally: game.tally };
+    return game.missions.map((m) => ({ text: m.text, star: m.star, done: !!m.check(ctx) }));
+  }
+
   function finishMatch() {
-    if (game.state === "finished") return;
+    if (game.state === "finished" || game.result) return; // 별과 기록은 한 번만 정산한다
     sfx("whistle", true, 3);
     window.KickruSound?.setExcitement(0.2);
     game.state = "finished";
+    game.finishedAt = game.time;
     game.paused = false;
     game.ball.owner = null;
     const res = buildResult();
+    res.missions = judgeMissions(res);
+    res.stars = res.missions.reduce((n, m) => n + (m.done ? m.star : 0), 0);
+    if (res.stars) Modes.addStars(res.stars);
     game.result = res;
     showFinishPanel();
+  }
+
+  // 도전 과제 목록. 경기 중에는 과제만, 끝나면 성공 여부와 모은 별을 보여 준다.
+  function missionList(list) {
+    if (!list?.length) return "";
+    const done = list[0].done != null, got = list.reduce((n, m) => n + (m.done ? m.star : 0), 0);
+    return `<div class="arc-missions"><h4>도전 과제${done ? ` · 별 ${got}개 획득 (모두 ${Modes.stars()}개)` : ""}</h4>${list.map((m) =>
+      `<div class="${m.done ? "is-done" : ""}"><span>${done ? (m.done ? "✅" : "▫️") : "🎯"} ${m.text}</span><b>${"★".repeat(m.star)}</b></div>`).join("")}</div>`;
   }
 
   function showFinishPanel() {
@@ -4825,13 +5488,14 @@
       .map((r) => `<div><span>${shorten(r.name, 8)}</span><b>${r.rating.toFixed(1)}</b></div>`).join("");
 
     dom.panel.innerHTML = `
-      <h2>경기 종료</h2>
+      <h2>${game.pens ? (res.won ? "승부차기 승리" : "승부차기 패배") : res.minutes > 90 ? "연장전 끝에 경기 종료" : "경기 종료"}</h2>
       <div class="arc-final">
         <div><b>${shorten(game.myName, 12)}</b></div>
-        <strong>${res.myScore} : ${res.oppScore}</strong>
+        <strong>${game.cfg.shootoutOnly ? `${res.pens.my} : ${res.pens.opp}` : `${res.myScore} : ${res.oppScore}`}${game.pens && !game.cfg.shootoutOnly ? `<small class="arc-pens-note">승부차기 ${res.pens.my} : ${res.pens.opp}</small>` : ""}</strong>
         <div><b>${shorten(game.oppName, 12)}</b></div>
       </div>
-      <div class="arc-final-grid">
+      ${missionList(res.missions)}
+      <div class="arc-final-grid" ${game.cfg.shootoutOnly ? "hidden" : ""}>
         <div><span>점유율</span><b>${poss}%</b></div>
         <div><span>슈팅</span><b>${res.stats.shotsMy} / ${res.stats.shotsOpp}</b></div>
         <div><span>유효 슈팅</span><b>${res.stats.onTargetMy} / ${res.stats.onTargetOpp}</b></div>
@@ -4849,12 +5513,12 @@
               .join("")}</div>`
           : ""
       }
-      ${motm ? `<div class="arc-motm">⭐ 최우수 선수 <b>${motm.name}</b> <span>평점 ${motm.rating.toFixed(1)} · ${motm.team === "home" ? shorten(game.myName, 10) : shorten(game.oppName, 10)}</span></div>
+      ${motm && !game.cfg.shootoutOnly ? `<div class="arc-motm">⭐ 최우수 선수 <b>${motm.name}</b> <span>평점 ${motm.rating.toFixed(1)} · ${motm.team === "home" ? shorten(game.myName, 10) : shorten(game.oppName, 10)}</span></div>
       <div class="arc-ratings"><div><h4>${shorten(game.myName, 10)}</h4>${top("home")}</div><div><h4>${shorten(game.oppName, 10)}</h4>${top("away")}</div></div>` : ""}
       <div class="arc-panel-actions">
         ${game.highlights.length ? '<button type="button" class="arc-btn" data-panel="highlights">⚽ 하이라이트 보기</button>' : ""}
         <button type="button" class="arc-btn is-primary" data-panel="apply">${game.cfg.onFinish ? "결과 반영" : "경기 마치기"}</button>
-        <button type="button" class="arc-btn" data-panel="restart">🔁 다시 뛰기</button>
+        ${game.cfg.noRestart ? "" : '<button type="button" class="arc-btn" data-panel="restart">🔁 다시 뛰기</button>'}
       </div>
     `;
     dom.modal.classList.add("is-show");
@@ -4902,9 +5566,12 @@
       // 프레임이 끊기는 환경에서도 실제 시간만큼 경기가 진행되도록 서브스텝으로 나눠 계산한다.
       const frameDt = clamp((ts - lastTs) / 1000, 0.001, 0.5);
       lastTs = ts;
+      pollGamepad();
+      if (!game) return; // 결과 화면에서 버튼으로 경기를 닫았을 때
       const steps = Math.min(32, Math.max(1, Math.ceil(frameDt * game.speed / 0.02)));
       const dt = frameDt / steps;
       for (let i = 0; i < steps; i++) update(dt);
+      if (!game) return;
       drawScene();
       rafId = requestAnimationFrame(loop);
     };
@@ -4931,6 +5598,7 @@
     stadium = null;
     pressed.clear();
     touchInput.x = touchInput.y = 0;
+    clearPad();
     unbindInput();
     window.removeEventListener("resize", resizeCanvas);
     if (dom && dom.overlay && dom.overlay.parentNode) dom.overlay.remove();
@@ -4939,6 +5607,101 @@
     ctx = null;
     radarCtx = null;
     game = null;
+  }
+
+  /* ─────────────────────────── 경기 고르기 · 킥루 컵 ─────────────────────────── */
+
+  // 우리 팀: 커리어가 있으면 소속 구단과 내 선수, 없으면 기본 팀
+  function myTeam() {
+    const bridge = window.__KICKRU_BRIDGE__, life = bridge?.life, player = life?.core?.player;
+    const club = life?.core?.clubId && bridge?.r6?.clubMap ? bridge.r6.clubMap[life.core.clubId] : null;
+    if (!club || !player) return { name: "킥루 블루", strength: 75, rivals: [], colors: null, lineup: null };
+    const near = (bridge.r6.clubs || []).filter((c) => c.id !== club.id && !c.isNational && Math.abs((c.strength || 70) - (club.strength || 70)) <= 10);
+    return {
+      name: club.localName || "우리 팀", strength: club.strength || 70,
+      rivals: near.sort(() => Math.random() - 0.5).slice(0, 7).map((c) => ({ name: c.localName, strength: c.strength || 70 })),
+      colors: KIT_PALETTE[hashString(club.id) % KIT_PALETTE.length], lineup: buildCareerLineup(life, player, careerOvr(life)).lineup,
+    };
+  }
+
+  function teamConfig(me, oppName, oppStrength) {
+    const mine = me.colors || KIT_PALETTE[0];
+    const others = KIT_PALETTE.filter((k) => k.shirt !== mine.shirt);
+    return { mode: "manager", myName: me.name, oppName, myStrength: me.strength, oppStrength, myPlayers: me.lineup || undefined, myColors: mine, oppColors: others[hashString(oppName) % others.length] };
+  }
+
+  function playCupTie() {
+    const cup = Modes.loadCup(), tie = Modes.currentTie(cup);
+    if (!tie) return openMenu();
+    const me = myTeam();
+    open({
+      ...teamConfig({ ...me, name: cup.teams[0].name }, tie.opp.name, tie.strength),
+      competition: `킥루 컵 ${tie.name}`, knockout: true, noRestart: true,
+      onFinish: (res) => {
+        Modes.reportTie(cup, res.myScore, res.oppScore, res.pens);
+        Modes.saveCup(cup);
+        if (cup.status === "won") { Modes.addTrophy(); Modes.addStars(5); }
+        openMenu();
+      },
+      onCancel: () => openMenu(),
+    });
+  }
+
+  function cupSummary(cup) {
+    if (!cup) return "<p>8팀이 겨루는 토너먼트입니다. 비기면 연장전과 승부차기로 승부를 가립니다.</p>";
+    const name = (i) => `<b class="${i === 0 ? "is-me" : ""}">${esc(shorten(cup.teams[i].name, 9))}</b>`;
+    const done = cup.results.map((list, r) => `<div class="arc-cup-round"><h4>${Modes.CUP_ROUNDS[r]}</h4>${list.map((t) => `<div>${name(t.a)} ${t.ga} : ${t.gb} ${name(t.b)}${t.note ? ` <small>${t.note}</small>` : ""}</div>`).join("")}</div>`).join("");
+    const tie = Modes.currentTie(cup);
+    const head = cup.status === "won" ? "<p>🏆 우승했습니다! 별 5개를 받았습니다.</p>" : cup.status === "lost" ? "<p>아쉽게 탈락했습니다. 새 대회에 다시 도전하세요.</p>" : `<p>다음 경기: <b>${tie.name}</b> vs ${esc(tie.opp.name)} (전력 ${tie.strength})</p>`;
+    return head + done;
+  }
+
+  function closeMenu() {
+    document.getElementById("arc-menu")?.remove();
+    window.removeEventListener("keydown", menuKey, true);
+  }
+  function menuKey(e) { if (e.code === "Escape") { e.preventDefault(); closeMenu(); } }
+
+  // 첫 화면의 "직접 뛰기" 버튼이 여는 메뉴
+  function openMenu() {
+    closeMenu();
+    const bridge = window.__KICKRU_BRIDGE__, career = !!(bridge?.life?.core?.player && bridge?.life?.core?.clubId);
+    const cup = Modes.loadCup(), tie = Modes.currentTie(cup), stars = Modes.stars(), ball = Modes.ball();
+    const el = document.createElement("div");
+    el.id = "arc-menu";
+    el.className = "arc-overlay arc-menu";
+    el.innerHTML = `<div class="arc-modal is-show"><div class="arc-panel">
+      <h2>🎮 직접 뛰기</h2>
+      <p>⭐ 별 ${stars}개 · 🏆 컵 우승 ${Modes.trophies()}회 · 게임패드도 쓸 수 있습니다</p>
+      <div class="arc-panel-actions">
+        <button type="button" class="arc-btn is-primary" data-menu="match">${career ? "▶ 내 선수로 리그 경기 (커리어에 반영)" : "▶ 연습 경기"}</button>
+        <button type="button" class="arc-btn" data-menu="cup">${tie ? `🏆 킥루 컵 이어하기 · ${tie.name}` : "🏆 킥루 컵 새로 시작"}</button>
+        <button type="button" class="arc-btn" data-menu="pens">🥅 승부차기</button>
+      </div>
+      <div class="arc-cup">${cupSummary(cup)}${tie ? '<button type="button" class="arc-layout" data-menu="cup-new">대회 새로 시작</button>' : ""}</div>
+      <div class="arc-layouts"><span>연습</span>${Object.entries(DRILLS).map(([k, l]) => `<button type="button" class="arc-layout" data-menu="drill" data-drill-id="${k}">${l}</button>`).join("")}</div>
+      <div class="arc-layouts"><span>공</span>${Modes.BALLS.map((b) => `<button type="button" class="arc-layout${b.id === ball.id ? " is-on" : ""}" data-menu="ball" data-ball="${b.id}" ${b.need > stars ? "disabled" : ""}>${b.name}${b.need > stars ? ` (★${b.need})` : ""}</button>`).join("")}</div>
+      <div class="arc-panel-actions"><button type="button" class="arc-btn is-ghost" data-menu="close">닫기</button></div>
+    </div></div>`;
+    document.body.appendChild(el);
+    window.addEventListener("keydown", menuKey, true);
+    el.addEventListener("click", (e) => {
+      if (e.target.classList.contains("arc-modal")) return closeMenu();
+      const btn = e.target.closest("[data-menu]");
+      if (!btn || btn.disabled) return;
+      const act = btn.dataset.menu;
+      if (act === "ball") { Modes.setBall(btn.dataset.ball); return openMenu(); }
+      if (act === "cup-new") { Modes.saveCup(null); return openMenu(); }
+      closeMenu();
+      if (act === "match") openCareerMatch();
+      else if (act === "cup") {
+        if (!tie) { const me = myTeam(); Modes.saveCup(Modes.createCup({ name: me.name, strength: me.strength }, me.rivals)); }
+        playCupTie();
+      } else if (act === "pens") {
+        const me = myTeam(), rival = me.rivals[0] || { name: "킥루 레드", strength: me.strength };
+        open({ ...teamConfig(me, rival.name, rival.strength), competition: "승부차기", shootoutOnly: true });
+      } else if (act === "drill") open({ mode: "manager", competition: "연습", myName: "킥루 블루", oppName: "킥루 레드", practice: btn.dataset.drillId });
+    });
   }
 
   /* ─────────────────────────── 선수 모드 연동 ─────────────────────────── */
@@ -5110,13 +5873,13 @@
       fab.className = "arc-career-fab";
       fab.innerHTML = "🎮<span>직접 뛰기</span>";
       fab.title = "내 선수로 직접 경기를 뛰어보세요";
-      fab.addEventListener("click", openCareerMatch);
+      fab.addEventListener("click", openMenu);
       document.body.appendChild(fab);
     }
     const label = hasCareer ? "직접 뛰기" : "연습 경기";
     if (fab.lastElementChild.textContent !== label) fab.lastElementChild.textContent = label;
     const inManager = document.body.classList.contains("is-manager-mode");
-    const overlayOpen = !!document.getElementById("arc-overlay");
+    const overlayOpen = !!document.getElementById("arc-overlay") || !!document.getElementById("arc-menu");
     fab.style.display = inManager || overlayOpen ? "none" : "inline-flex";
   }
 
@@ -5142,10 +5905,11 @@
   const TEST_MODE = !!window.__KR_TEST__; // 점검 도구(tests/run.mjs)가 페이지를 열기 전에 켜 둔다
   window.__KICKRU_ARCADE__ = {
     get _testGame() { return TEST_MODE ? () => game : undefined; },
-    get _testFn() { return TEST_MODE ? () => ({ commitFoul, doPass, doTackle, sendOff, shootBall, awardSetPiece, finishMatch, startReplay }) : undefined; },
+    get _testFn() { return TEST_MODE ? () => ({ commitFoul, doPass, doTackle, sendOff, shootBall, awardSetPiece, finishMatch, recordReplay, startReplay, update, setupPractice, startShootout, substitute, autoSubs, endHalf, playHighlights, pressAction, releaseAction }) : undefined; },
     open,
     close: closeOverlay,
     openCareerMatch,
+    openMenu,
     isOpen: () => !!game,
   };
 

@@ -76,16 +76,17 @@
         const tension = Math.sin(78*y + 4*Math.sin(a*2) + 1.2*Math.cos(5*a));
         const fold = waist * (.007*tension + .003*Math.sin(123*y + 6*a));
         const sleeve = smooth(u, .16, .23);
-        const cuff = .004 * sleeve * Math.sin(159*u + 26*z);
-        pos.setXYZ(i, x*(1 + chest*.052 + .074*waist - .16*collar) + fold*Math.sin(a),
-          y + (y - 1.432)*sleeve*.06 + cuff,
-          z + (z-.057)*(.10*chest + .095*sleeve + .09*waist - .14*collar) + fold*Math.cos(a) + cuff);
+        const cuff = .0025 * sleeve * Math.sin(159*u + 26*z);
+        const shoulder = smooth(y,1.39,1.5) * smooth(u,.07,.18);
+        pos.setXYZ(i, x*(1 + chest*.075 + .033*waist + .045*shoulder - .16*collar) + fold*Math.sin(a),
+          y + (y - 1.432)*sleeve*.09 + cuff + .009*shoulder,
+          z + (z-.057)*(.13*chest + .11*sleeve + .055*waist - .14*collar) + fold*Math.cos(a) + cuff);
       } else {
         const hem = 1 - smooth(y, .665, .88);
         const theta = Math.atan2(u - .107, z - .054);
         const fold = .0035 * Math.sin(7*theta + 11*y) + .002 * Math.sin(55*y - 4*theta);
-        pos.setXYZ(i, x + Math.sign(x)*hem*((u-.107)*.08 + fold*Math.sin(theta)),
-          y + hem*(.037 + .004*Math.sin(3*theta)), z + hem*((z-.054)*.085 + fold*Math.cos(theta)));
+        pos.setXYZ(i, x + Math.sign(x)*hem*((u-.107)*.035 + fold*Math.sin(theta)),
+          y + hem*(.081 + .009*Math.sin(3*theta)), z + hem*((z-.054)*.055 + fold*Math.cos(theta)));
       }
     }
   }
@@ -146,7 +147,8 @@
     let changed = false;
     mesh.skeleton.bones.forEach((bone, index) => {
       const hand = /^Wrist[LR]$/.test(bone.name);
-      if (!hand && !/^LowerLeg[LR]$/.test(bone.name)) return;
+      const arm = /^(UpperArm|LowerArm)[LR]$/.test(bone.name);
+      if (!hand && !arm && !/^LowerLeg[LR]$/.test(bone.name)) return;
       const local = mesh.skeleton.boneInverses[index].clone().multiply(mesh.bindMatrix);
       const bind = local.clone().invert();
       for (let i = 0; i < position.count; i++) {
@@ -159,9 +161,16 @@
         if (hand) {
           if (v.y <= .045) continue;
           const curl = T.MathUtils.smoothstep(v.y, .085, .205) * weight;
-          v.x *= 1 - .41 * T.MathUtils.smoothstep(v.y, .045, .16) * weight;
+          v.x *= 1 - .23 * T.MathUtils.smoothstep(v.y, .045, .16) * weight;
           v.y -= .047 * curl * curl;
-          v.z -= .048 * curl;
+          v.z -= .026 * curl;
+        } else if (arm) {
+          // 위팔과 팔꿈치 아래에 볼륨을 주고 손목으로 갈수록 가늘게 잇는다.
+          const radius = 1 + weight * (bone.name.startsWith("Upper")
+            ? .14 * Math.sin(Math.PI * T.MathUtils.clamp(v.y/.18, 0, 1))
+            : .085 * (1 - T.MathUtils.smoothstep(v.y, .06, .20)));
+          v.x *= radius;
+          v.z *= radius;
         } else {
           if (v.y <= .035) continue;
           const radius = Math.hypot(v.x, v.z);
@@ -175,7 +184,69 @@
         changed = true;
       }
     });
+    // 짧아진 반바지 안쪽까지 허벅지를 연장한다. 무릎의 위치와 관절 가중치는 유지한다.
+    if (mesh.name === "Legs_Skin") for (let i = 0; i < position.count; i++) {
+      const h = T.MathUtils.smoothstep(position.getY(i), .55, .71);
+      position.setY(i, position.getY(i) + .094*h);
+      position.setZ(i, position.getZ(i) + (position.getZ(i) - .064)*.15*h);
+    }
     if (changed) mesh.geometry.computeVertexNormals();
+  }
+
+  // 손목 뼈의 +Y가 손끝, +Z가 손바닥이다. 손등 패드와 손가락까지 한 번에 그린다.
+  function keeperGlove() {
+    const T = window.THREE, vertices = [], colors = [], indices = [];
+    const latex = 0xfff8e8, ink = 0x122238, mint = 0x5ae5c2, grip = 0x294661;
+    function loft(rows, segments = 12) {
+      const start = vertices.length / 3;
+      rows.forEach(([y, x, z, rx, rz, color], row) => {
+        const c = new T.Color(color);
+        for (let i = 0; i < segments; i++) {
+          const a = i / segments * 2 * Math.PI;
+          vertices.push(x + rx * Math.cos(a), y, z + rz * Math.sin(a));
+          colors.push(c.r, c.g, c.b);
+          if (!row) continue;
+          const u = start + (row-1)*segments + i, v = u-i + (i+1)%segments;
+          indices.push(u, u+segments, v, v, u+segments, v+segments);
+        }
+      });
+    }
+    loft([[-.055,0,0,.028,.028,ink],[-.051,0,0,.043,.038,ink],[-.042,0,0,.044,.039,mint],
+      [-.038,0,0,.044,.039,mint],[-.035,0,0,.044,.039,ink],[-.006,0,0,.043,.038,ink],
+      [0,0,0,.044,.038,grip],[.006,0,0,.043,.033,latex],[.058,0,0,.058,.031,latex],
+      [.093,0,0,.056,.024,latex],[.106,0,0,.046,.016,grip],[.107,0,0,0,0,grip]]);
+    loft([[.006,0,-.022,0,0,ink],[.032,0,-.026,.037,.011,ink],
+      [.058,0,-.026,.047,.011,mint],[.063,0,-.026,.046,.011,mint],
+      [.068,0,-.026,.046,.011,ink],[.094,0,-.019,.048,.01,ink],[.098,0,-.019,0,0,ink]]);
+    [.188,.20,.19,.166].forEach((end, i) => {
+      const x = (i-1.5)*.027;
+      loft([[.083,x,0,.014,.018,latex],[.104,x,0,.015,.016,grip],
+        [.118,x*1.07,.002,.014,.014,latex],[end-.031,x*1.13,.009,.013,.014,latex],
+        [end-.022,x*1.15,.012,.013,.013,mint],[end-.018,x*1.16,.014,.013,.013,latex],
+        [end-.007,x*1.17,.02,.011,.011,latex],[end,x*1.17,.022,0,0,latex]], 8);
+    });
+    loft([[.022,-.025,.007,.015,.017,latex],[.058,-.05,.016,.022,.019,latex],
+      [.08,-.066,.022,.019,.017,grip],[.093,-.075,.03,.016,.015,latex],
+      [.115,-.081,.045,.012,.013,latex],[.123,-.081,.05,0,0,latex]], 9);
+    const g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+    g.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    return g;
+  }
+
+  // 원본 팔의 삼각형 중 장갑 속에 가려지는 손 부분만 빼고 필드 선수와 나머지 속성을 공유한다.
+  function keeperSleeves(arm) {
+    const g = new window.THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(arm.attributes)) g.setAttribute(name, attr);
+    const idx = arm.index.array, pos = arm.attributes.position, faces = [];
+    for (let i = 0; i < idx.length; i += 3) {
+      const a = idx[i], b = idx[i+1], c = idx[i+2];
+      if (Math.max(Math.abs(pos.getX(a)), Math.abs(pos.getX(b)), Math.abs(pos.getX(c))) < .565) faces.push(a,b,c);
+    }
+    g.setIndex(faces);
+    return g;
   }
   // 한 단계 세분(삼각형 하나 → 넷) + Taubin 다듬기. 가장자리(목 구멍 등 열린 테두리)는 움직이지 않아
   // 몸과의 이음매가 벌어지지 않는다. 뼈 가중치는 두 끝점의 값을 섞어 상위 넷만 남긴다.
@@ -258,5 +329,5 @@
     return g;
   }
 
-  window.KickruModel = { loadSkinnedAsset, prepareSkinnedAsset, distantGeometry };
+  window.KickruModel = { loadSkinnedAsset, prepareSkinnedAsset, distantGeometry, keeperGlove, keeperSleeves };
 })();

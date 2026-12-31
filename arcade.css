@@ -929,3 +929,55 @@ body.is-manager-mode .arc-career-fab {
   .arc-tbtn { height: 42px; font-size: 10.5px; }
   .arc-tbtn.is-mod { height: 32px; }
 }
+
+/* ── 타이밍 슛 구간 · 승부차기 현황 · 도전 과제 · 교체 · 경기 고르기 ───────────── */
+.arc-tag-gauge { position: relative; }
+.arc-tag-gauge em {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: #22c55e;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9);
+}
+.arc-tag-gauge em[hidden], .arc-pens[hidden], .arc-final-grid[hidden], .arc-layouts[hidden] { display: none; }
+
+.arc-pens {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  border-radius: 12px;
+  background: rgba(8, 14, 22, 0.88);
+  border: 1px solid rgba(148, 180, 214, 0.22);
+  font-weight: 900;
+  z-index: 6;
+}
+.arc-pens span { display: flex; gap: 4px; }
+.arc-pens i { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid #64748b; }
+.arc-pens i.is-in { background: #22c55e; border-color: #22c55e; }
+.arc-pens i.is-out { background: #ef4444; border-color: #ef4444; }
+.arc-pens-note { display: block; font-size: 12px; font-weight: 800; color: #fde047; }
+
+.arc-missions { margin-top: 12px; font-size: 12px; }
+.arc-missions h4, .arc-subs h4, .arc-cup h4 { margin: 0 0 5px; font-size: 11px; font-weight: 850; color: #94a3b8; }
+.arc-missions div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; color: #cbd5e1; }
+.arc-missions .is-done { color: #86efac; }
+.arc-missions b { color: #fde047; letter-spacing: 1px; }
+
+.arc-subs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.arc-subs > div { display: flex; flex-direction: column; gap: 5px; }
+.arc-subs .arc-layout { text-align: left; font-size: 11px; }
+.arc-btn:disabled, .arc-layout:disabled { opacity: 0.45; cursor: default; }
+
+.arc-menu { background: rgba(3, 6, 12, 0.72); touch-action: auto; }
+.arc-cup { margin-top: 12px; font-size: 12px; color: #cbd5e1; }
+.arc-cup p { margin: 0 0 8px; }
+.arc-cup-round { margin-bottom: 8px; }
+.arc-cup-round div { padding: 2px 0; }
+.arc-cup .is-me { color: #fde047; }
+/* 슛을 모을 때는 초록 구간이 잘 보이게 게이지를 키운다 */
+.arc-tag.is-shot .arc-tag-gauge { width: 104px; height: 9px; border-radius: 5px; }

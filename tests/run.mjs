@@ -2,7 +2,8 @@
 // 사용법: node tests/run.mjs [장면이름…]     (예: node tests/run.mjs pass-assist offside)
 // 필요: Node 20 이상, Google Chrome. 환경 변수 CHROME 로 Chrome 경로를 바꿀 수 있다. SOFTWARE_GL=1 이면 그래픽카드 없이 돈다.
 import { spawn } from "node:child_process";
-import { readFileSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 장면마다 통과 조건 (r = 장면이 돌려준 값)
 const CHECKS = {
+  "replay-motion": (r) => [!r.errs.length && r.mid < .001 && r.turn < .001 && r.phase < .001 && r.kick && r.touch && r.contact && r.goal,
+    `리플레이 위치 오차 ${r.mid.toFixed(4)}m, 방향 오차 ${r.turn.toFixed(4)}rad, 걸음 오차 ${r.phase.toFixed(4)}, 왼발 터치 ${r.touch}, 슛 시점과 회전 ${r.kick}, 킥 접촉 ${r.contact}, 골망과 경기 재개 ${r.goal}`],
+  "defense-motion": (r) => [!r.errs.length && r.gloves && r.stance > .02 && r.grip < .035 && r.lift > 1 && r.reach > 1 && r.lowest > .02 && r.slide < .015 && r.gap > .11
+    && r.raised > 2 && r.caught > 2.25 && r.drop < .12 && r.landed,
+    `양팀 장갑 ${r.gloves}, 준비 자세 발목 ${r.stance.toFixed(3)}m, 장갑–공 간격 오차 ${r.grip.toFixed(3)}m, 다이빙 높이 차이 ${r.lift.toFixed(2)}m·도달 ${r.reach.toFixed(2)}m·발목 최저 ${r.lowest.toFixed(3)}m, 수비 디딤발 이동 ${r.slide.toFixed(3)}m·발 간격 ${r.gap.toFixed(2)}m, 정면 손목 ${r.raised.toFixed(2)}m·포구 ${r.caught.toFixed(2)}m·최대 낙차 ${r.drop.toFixed(3)}m·착지 ${r.landed}`],
   "player-model": (r) => [r.ready === 22 && r.variants === 3 && r.heights >= 5 && r.blink && r.lod && r.ratio < .65 && !r.errs.length,
     `새 인체·피부·헤어 적용 ${r.ready}/22명, 얼굴 ${r.variants}종, 키 ${r.heights}종, 눈 깜빡임 ${r.blink}, 거리별 전환 ${r.lod}, 원거리 피부·헤어·옷 삼각형 ${Math.round(r.ratio*100)}%, 오류 ${r.errs.length}개`],
   "smoke-match": (r) => [r.errs.length === 0, `오류 ${r.errs.length}개, 경기 ${r.min}분 진행, 선수 ${r.players}명`],
@@ -28,6 +34,19 @@ const CHECKS = {
   "foot-slip": (r) => [r.ratio >= 0.85 && r.ratio <= 1.5, `달리기 때 땅에 닿은 발이 뒤로 가는 속도 / 실제 속도 = ${r.ratio} (기준 0.85~1.5)`],
   "offside": (r) => [!!r.event && r.state === "dead", `오프사이드 판정: ${r.event || "없음"}`],
   "fouls": (r) => [r.cards + r.advantages > 0 && r.sentOffAfterTwoYellows, `카드 ${r.cards}장, 어드밴티지 ${r.advantages}번, 경고 두 장이면 퇴장: ${r.sentOffAfterTwoYellows}`],
+  "shot-balance": (r) => [r.near.goal >= 30 && r.near.goal <= 68 && r.mid.goal >= 12 && r.mid.goal <= 42 && r.far.goal <= 20 && r.weak.goal <= 25 && r.mid.off >= 6
+    && r.near.goal > r.mid.goal && r.mid.goal > r.far.goal && r.dives > 50 && r.wrongDives === 0 && r.curl < 0.7 && !r.pushedIn,
+    `구석 슛 득점률 12m ${r.near.goal}% · 20m ${r.mid.goal}%(빗나감·골대 ${r.mid.off}%) · 30m ${r.far.goal}% · 20m 약하게 ${r.weak.goal}% / 다이빙 ${r.dives}번 중 반대 방향 ${r.wrongDives}번 · 감아차기 조준 오차 ${r.curl}m · 공 안은 골키퍼 밀려서 실점 ${r.pushedIn} (기준 30~68% · 12~42%(6% 이상) · 20% 이하 · 25% 이하, 0번, 0.7m 미만, false)`],
+  "shootout": (r) => [r.path === "2:-1 > 3:1 > 4:-1 > pens" && r.done && r.clean && r.panel && r.home >= 55 && r.home <= 95 && r.read < r.free && r.noGk < 85 && r.replay,
+    `${r.path} · 규칙대로 끝남 ${r.done} · 경기 기록 그대로 ${r.clean} · 평균 ${r.kicks}번 · 우리 성공률 ${r.home}% · 상대 성공률: 방향을 맞히면 ${r.read}%, 아무 쪽이나 ${r.free}%, 골키퍼 퇴장 ${r.noGk}% · 하이라이트 뒤 결과 유지 ${r.replay}`],
+  "match-extras": (r) => {
+    const pad = Object.values(r.pad).every(Boolean), c = r.cup;
+    const cup = c.labels && c.started && c.noRestart && c.round === 1 && c.status === "play" && c.back && r.closed;
+    return [r.timed > 0 && r.timed < r.normal * 0.7 && r.energy >= 30 && r.energy <= 70 && r.autoSubs[0] >= 1 && r.autoSubs[1] >= 1 && r.focusStays && r.missions === 3 && r.panel && r.stars && r.rated && r.sub && r.gkCall > r.gkStay + 3 && pad && cup,
+      `슛 흔들림 타이밍 ${r.timed}m / 보통 ${r.normal}m · 90분 뒤 체력 ${r.energy} · 자동 교체 ${r.autoSubs.join("/")} · 내 선수 유지 ${r.focusStays} · 도전 과제 ${r.missions}개(별 저장 ${r.stars}, 평점 ${r.rated}) · 직접 교체 ${r.sub} · 골키퍼 ${r.gkStay}→${r.gkCall}m · 게임패드 ${JSON.stringify(r.pad)} · 컵 ${JSON.stringify(c)}`];
+  },
+  "manager-cup": (r) => [r.skipped || (r.button && r.knockout && r.pending && r.advanced && r.scorer && r.assist && r.tired && r.news && r.apps === 23 && r.league && r.season), r.skipped ? "구단 자료 없음 (건너뜀)" :
+    `컵 직접 뛰기 버튼 ${r.button} · 실제 후보 명단 ${r.knockout} · 결과 보관 ${r.pending} · 대진 진행 ${r.advanced} · 득점자 기록 ${r.scorer} · 도움 ${r.assist} · 교체 선수 체력 ${r.tired} · 승부차기 소식 ${r.news} · 출전 ${r.apps}명(기준 23) · 리그 교체·득점 반영 ${r.league} · 시즌 완주 ${r.season}`],
   "practice": (r) => [r.shoot && r.freekick && r.duel && r.back, `슛 ${r.shoot} · 프리킥 ${r.freekick} · 1대1 ${r.duel} · 경기로 돌아가기 ${r.back}`],
   "receive": (r) => [r.cases.every((c) => c.got && c.gain < 1 && c.touchAt < 0.75 && c.reach < 0.55 && c.foot < 0.35),
     "공 받기 " + r.cases.map((c, i) => ["서서", "달려 나가며", "옆 방향키"][i] + (c.got ? "" : "(못 받음)") + " 첫 터치 " + c.touchAt + "m·발–공 " + c.foot + "m·발 뻗음 " + c.reach + "m·끌림 " + c.gain + "m/s").join(" / ")
@@ -47,13 +66,14 @@ const server = spawn(process.execPath, ["server.js"], { cwd: root, env: { ...pro
 const gl = process.env.SOFTWARE_GL ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"];
 // 점검마다 만든 임시 Chrome 프로필(수십 MB)은 끝나면 지운다 — 쌓이면 디스크가 찬다.
 const profileDir = mkdtempSync(join(tmpdir(), "kr-test-"));
-const debugPort = 9400 + Math.floor(Math.random() * 300);
+// 디버그 포트는 Chrome이 빈 포트를 골라 프로필 폴더에 적는다 → 여러 점검을 동시에 돌려도 서로의 Chrome에 붙지 않는다.
 const chrome = spawn(CHROME, ["--headless=new", ...gl, "--window-size=1280,720", "--autoplay-policy=no-user-gesture-required",
-  `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`, "about:blank"], { stdio: "ignore" });
+  "--remote-debugging-port=0", `--user-data-dir=${profileDir}`, "about:blank"], { stdio: "ignore" });
 
 let ws;
 for (let i = 0; i < 60 && !ws; i++) {
-  try { const list = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json(); ws = new WebSocket(list.find((t) => t.type === "page").webSocketDebuggerUrl); } catch { await sleep(250); }
+  const portFile = join(profileDir, "DevToolsActivePort");
+  try { if (!existsSync(portFile)) throw 0; const list = await (await fetch(`http://127.0.0.1:${readFileSync(portFile, "utf8").split("\n")[0].trim()}/json`)).json(); ws = new WebSocket(list.find((t) => t.type === "page").webSocketDebuggerUrl); } catch { await sleep(250); }
 }
 await new Promise((r) => ws.addEventListener("open", r));
 let id = 0; const pending = new Map(); let errors = [];
@@ -99,6 +119,8 @@ for (const name of scenes) {
 }
 ws.close(); chrome.kill(); server.kill();
 await Promise.race([new Promise((r) => chrome.once("exit", r)), new Promise((r) => setTimeout(r, 3000))]);
-try { rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch {}
+// Windows에서 긴 한글 경로에 둔 Chrome 프로필을 동기 삭제할 때 Node가 종료되는 문제를 피한다.
+try { await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); }
+catch (e) { console.warn(`임시 Chrome 프로필 정리 실패 (${e.code}): ${profileDir}`); }
 console.log(failed ? `\n${failed}개 실패` : "\n모두 통과");
 process.exit(failed ? 1 : 0);

@@ -19,7 +19,10 @@
     Object.assign(fouler, { x: -dir * 14, y: 5.5 });
     g.ball.owner = carrier;
     const before = g.events.length;
-    F.commitFoul(fouler, carrier, true);
+    // 누적 경고 시도는 카드가 꼭 나오게 난수를 고정한다 (운에 따라 실패하지 않게)
+    const random = Math.random;
+    if (i >= 6) Math.random = () => 0.2;
+    try { F.commitFoul(fouler, carrier, true); } finally { Math.random = random; }
     await wait(60);
     const ev = g.events.slice(before).map((e) => e.text).join(" ");
     if (g.advantage) advantages++;

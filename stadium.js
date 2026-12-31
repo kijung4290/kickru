@@ -436,7 +436,7 @@
 
     const figures = [...game.players, ...(game.officials || [])].map(p => {
       building = p;
-      let number = null, numberMap = null;
+      let number = null, numberMap = null, numberInk = null;
       const root = new T.Group();
       const body = joint(root,0,0.9,0);
       const kit = p.role==="GK" ? game.kits[p.team==="home"?"myGk":"oppGk"] : p.colors;
@@ -463,7 +463,8 @@
       for (const geo of hairGeos[style]) part(neck,geo,p.hair,0,.138,0,1,1,1,hairMat);
       // 등번호와 이름
       if (p.team !== "ref") {
-        const digits=numberMap=texture(128,128,(c,w,h)=>{
+        const digits=numberMap=texture(128,128,numberInk=(c,w,h)=>{
+          c.clearRect(0,0,w,h);
           c.fillStyle=kit.num; c.textAlign="center";
           c.font="bold 18px Arial"; c.fillText(String(p.name || "").slice(0, 10).toUpperCase(),w/2,22);
           c.font="bold 84px Arial"; c.fillText(String(p.num),w/2,108);
@@ -501,7 +502,7 @@
         return {hip,knee,arm,elbow,sign};
       });
       root.rotation.y=p.facing*Math.PI/2;
-      return {p,root,body,neck,limbs,number,numberMap,ready:0,cheer:0,overhead:0,shield:0,idleT:0,yaw:root.rotation.y};
+      return {p,root,body,neck,limbs,number,numberMap,numberInk,ready:0,cheer:0,overhead:0,shield:0,idleT:0,yaw:root.rotation.y};
     });
     const batches=[];
     const smallParts = new Set([torus, box, sphere]);
@@ -529,7 +530,7 @@
         }
       }
     });
-    const ballMat=paint(0xffffff); ballMat.map=leather; ballMat.roughness=0.45;
+    const ballMat=paint(new T.Color(game.ballColor || "#ffffff")); ballMat.map=leather; ballMat.roughness=0.45;
     const ball=mesh(sphere,ballMat,0,.14,0,.145,.145,.145); ball.castShadow=true;
 
     // 바닥에 눕힌 판. 접지 그림자·표시 링이 모두 이것을 쓴다.
@@ -655,7 +656,7 @@
       aimMark.position.set(a.x, a.z, -a.y);
       aimMark.rotation.set(0, Math.PI / 2, 0);
       const pulse = 1 + Math.sin(game.time * 12) * 0.06;
-      aimMark.scale.setScalar(pulse * (2.0 - a.power * 0.5));
+      aimMark.scale.setScalar(pulse * Math.min(3.4, 0.8 + (a.spread || 1) * 1.1)); // 고리가 클수록 노린 곳에서 많이 벗어난다
       aimMat.color.setHex(a.power >= 0.85 ? 0xff4d4d : a.power >= 0.6 ? 0xffd34d : 0xffffff);
     }
     const cardMat = own(new T.MeshBasicMaterial({ color: 0xfacc15, depthTest: false, side: T.DoubleSide }));
@@ -747,6 +748,7 @@
     }
     const trailTint = { power: 0xffb36b, finesse: 0x7dd3fc, trivela: 0x67e8f9, shot: 0xffffff, chip: 0xfde68a };
     function updateTrail(b) {
+      if (b.owner?.holding) history.length = 0;
       const speed = Math.hypot(b.vx, b.vy);
       const kind = b.kickKind || "pass";
       trail.material.color.setHex(trailTint[kind] || 0xffffff);
@@ -771,8 +773,9 @@
 
     // 골이 들어가면 맞은 자리부터 골망이 뒤로 불룩 밀렸다 돌아온다.
     function rippleNets() {
-      const hit = game.netHit;
-      const age = hit ? game.time - hit.t : Infinity;
+      const replay = game.replay;
+      const hit = replay ? replay.netHit : game.netHit;
+      const age = hit ? (replay ? replay.frameTime : game.time) - hit.t : Infinity;
       for (const n of nets) {
         const attr = n.geometry.attributes.position;
         if (!hit || hit.side !== n.dir || age > 1.8) {
@@ -1010,7 +1013,7 @@
       // 3D 상의 자체에 인쇄해 등판을 따라 구부러지게 한다. 선수별로 색상 맵만 따로 만든다.
       function printShirt(base, kit, p) {
         const shirt = own(base.clone());
-        shirt.map = texture(1024, 512, (c, w, h) => {
+        const ink = (c, w, h) => {
           c.drawImage(base.map.image, 0, 0, w, h);
           c.textAlign = "center"; c.lineJoin = "round";
           c.strokeStyle = kit.shirt; c.fillStyle = kit.num || "#fff";
@@ -1020,7 +1023,9 @@
           };
           print(String(p.name || "").toUpperCase(), 123, "900 38px Arial, Malgun Gothic", 220, 6);
           print(String(p.num), 302, "900 192px Arial", 208, 11);
-        });
+        };
+        shirt.map = texture(1024, 512, ink);
+        shirt.userData.reprint = () => { ink(shirt.map.image.getContext("2d"), 1024, 512); shirt.map.needsUpdate = true; };
         shirt.map.wrapS = T.RepeatWrapping;
         return shirt;
       }
@@ -1097,9 +1102,12 @@
       }
       const sockGeo = lathe([
         // 무릎 아래 밴드, 종아리 근육과 발목까지 한 메시로 잇는다. 정강이 축은 아래가 +Y다.
-        [.024,-.158],[.052,-.154],[.058,-.15],[.059,-.127],[.057,-.12],[.063,-.067],
-        [.059,-.025],[.053,.036],[.049,.098],[.05,.112],[.047,.119],[.045,.15],
-      ], 16);
+        [.024,-.158],[.052,-.154],[.058,-.15],[.059,-.127],[.057,-.12],[.064,-.067],
+        [.061,-.025],[.054,.028],[.05,.064],[.047,.09],[.045,.12],[.041,.149],
+        [.043,.155],[.04,.16],[.039,.18],[.041,.186],[.037,.195],[.036,.213],
+      ], 20);
+      const gloveGeo = own(window.KickruModel.keeperGlove());
+      let keeperArms;
       // 선수 재질에만 쓰는 반사광: 하늘·조명탑·관중석·잔디 색을 흐리게 담은 환경맵
       const envMap = (() => {
         const env = new T.Scene();
@@ -1123,6 +1131,7 @@
         return tex;
       })();
       const withEnv = (m, k) => { m.envMap = envMap; m.envMapIntensity = k; m.needsUpdate = true; return m; };
+      const gloveMat = withEnv(own(new T.MeshStandardMaterial({ vertexColors: true, roughness: .56 })), .35);
       // 원단 요철(노멀맵): 촘촘한 피케 조직
       const fabricNormal = (() => {
         const n = 64, hgt = new Float32Array(n * n);
@@ -1216,10 +1225,8 @@
         const mats = kitMats(kit, boot, p.role === "GK" || official, !official);
         const jersey = official ? mats.shirt : printShirt(mats.shirt, kit, p);
         // 피부의 원래 혈색을 유지한 채 선수별 피부색에 맞춰 밝기와 색조를 조절한다.
-        const tint = new T.Color(p.skin);
-        tint.r = .10 + tint.r * 1.02;
-        tint.g = .095 + tint.g * 1.50;
-        tint.b = .088 + tint.b * 2.45;
+        const skinTint = () => { const t = new T.Color(p.skin); t.r = .10 + t.r * 1.02; t.g = .095 + t.g * 1.50; t.b = .088 + t.b * 2.45; return t; };
+        const tint = skinTint();
         const skin = withEnv(tinted("PlayerSkin", tint, .53), .45);
         skin.normalScale.set(.41, -.41);
         skin.roughnessMap = pores;
@@ -1247,6 +1254,10 @@
           o.castShadow = true;
           o.frustumCulled = false;
           const n = o.material.name;
+          if (p.role === "GK" && n === "PlayerSkin" && o.name === "Cube010") {
+            keeperArms ||= own(window.KickruModel.keeperSleeves(o.geometry));
+            o.geometry = keeperArms;
+          }
           if (n === "Eye" || n === "Eyebrows") features.push(o);
           if (n === "Hair" || n === "PlayerSkin" || n === "LightBlue" || n === "LightBrown") {
             detail.push({ mesh: o, near: o.geometry, far: distantGeometry(o, n) });
@@ -1271,7 +1282,16 @@
         model.scale.setScalar(height);
         bones.head.scale.multiplyScalar(1 - build * .013);
         bones.spine[2].scale.multiplyScalar(1 + build * .024);
-        for (const side of [1, -1]) bones.upArm[side].scale.multiplyScalar(1 + build * .009);
+        for (const side of [1, -1]) {
+          bones.upArm[side].scale.multiplyScalar(1.035 + build * .009);
+          if (p.role === "GK") {
+            const glove = new T.Mesh(gloveGeo, gloveMat);
+            glove.name = "KeeperGlove";
+            glove.scale.x = side;
+            glove.castShadow = true;
+            bones.wrist[side].add(glove);
+          }
+        }
         // 양말: 정강이 뼈를 따라 무릎 아래부터 발목까지
         for (const s of [1, -1]) {
           const sock = new T.Mesh(sockGeo, mats.socks);
@@ -1319,6 +1339,7 @@
           // 덧입히는 뼈의 클립 자세를 저장해 둔다 (driveSkinned 참고)
           const posed = [bones.head, bones.body, ...bones.spine, ...[1, -1].flatMap((k) => [bones.upLeg[k], bones.lowLeg[k], bones.foot[k], bones.upArm[k], bones.lowArm[k], bones.wrist[k]]).filter(Boolean)]
             .filter(Boolean).map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone() }));
+          fig.restyle = () => { jersey.userData.reprint?.(); skin.color.copy(skinTint()); hair.color.set(p.hair).lerp(new T.Color(0x392a22), .21); brow.color.copy(hair.color); };
           fig.sk = { model, detail, lids, features, far: false, mixer, actions, special, bones, shinLen, posed, phase: 0, plant: new T.Vector3(), sole };
           p.__skinned = true;
           if (fig.number) fig.number.visible = false;
@@ -1406,6 +1427,119 @@
         const yaw = heading + Math.PI / 2 - fig.yaw + side * (.095 - .05 * run);
         _tapQ.setFromEuler(strideEuler.set(Math.PI / 2 + pitch, yaw, 0));
         s.bones.foot[side].quaternion.slerp(_tapQ, weight);
+      }
+    }
+
+    // 수비 자세에서는 가슴을 상대에게 둔 채 옆으로 밀고 뒷발을 끌어온다.
+    // 두 발이 교차하지 않도록 옆걸음의 지지 거리는 전후 이동보다 짧게 잡는다.
+    function guardSteps(fig, cycle, weight) {
+      const s = fig.sk, p = fig.p, b = s.bones, speed = p.moving || 0;
+      const left = _aS.set(Math.cos(fig.yaw), 0, -Math.sin(fig.yaw));
+      const fwd = _aF.set(-left.z, 0, left.x);
+      const lateral = (p.vx*left.x - p.vy*left.z) / Math.max(.01, speed);
+      const advance = (p.vx*fwd.x - p.vy*fwd.z) / Math.max(.01, speed);
+      const move = T.MathUtils.smoothstep(speed, .08, .85);
+      const width = .19 + .06*Math.abs(lateral)*move + .035*fig.ready;
+      const span = .54 - .24*Math.abs(lateral);
+      const support = span / cycle;
+      const pulse = .5 - .5*Math.cos(4*Math.PI*(s.phase - support*.5));
+      const hips = (b.upLeg[1].getWorldPosition(_v1).y + b.upLeg[-1].getWorldPosition(_v2).y)*.5;
+      const sink = (.805 + .032*move*pulse - .025*fig.ready)*s.model.scale.y;
+      b.body.position.y += (sink - hips)*weight/s.model.scale.y;
+      for (const side of [1,-1]) {
+        const phase = (s.phase + (side === 1 ? 0 : .5)) % 1;
+        const swing = Math.max(0, (phase-support)/(1-support));
+        // 회수 초반과 착지 직전 속도는 지지 구간과 잇되 발이 반대쪽 무릎까지 넘어가지 않게 한다.
+        const edge = (cycle-span)*swing*(1-swing);
+        const step = move*(phase <= support ? span*.5 - phase*cycle
+          : span*(T.MathUtils.smoothstep(swing,0,1)-.5) - edge*(1-2*swing)/(1+34*edge));
+        const rise = .078*move*Math.sin(Math.PI*swing)**2;
+        const foot = _tapT.set(p.x, .029*s.model.scale.y + rise, -p.y)
+          .addScaledVector(left, side*width + lateral*step)
+          .addScaledVector(fwd, side*.045 + advance*step);
+        reachAnkle(s, side, foot, _w[3].copy(fwd).addScaledVector(left, side*.25), weight);
+        _tapQ.setFromEuler(strideEuler.set(Math.PI/2 + .85*rise, side*.23 + lateral*.08, 0));
+        b.foot[side].quaternion.slerp(_tapQ, weight);
+      }
+    }
+
+    // 팔꿈치를 아래·바깥쪽으로 접고, 위팔과 아래팔의 실제 길이 안에서 장갑을 목표로 뻗는다.
+    const armVec = Array.from({ length: 8 }, () => new T.Vector3());
+    const gloveBasis = new T.Matrix4();
+    function keeperArmsPose(fig, weight) {
+      const { p, sk: s, yaw } = fig, b = s.bones;
+      const [shoulder, goal, dir, elbow, finger, palm, axis, across] = armVec;
+      const left = _aS.set(Math.cos(yaw), 0, -Math.sin(yaw)), fwd = _aF.set(-left.z, 0, left.x);
+      const dive = fig.dive, sign = p.diveDir || 1;
+      const aimY = p.diveHeight || Math.max(.145, game.ball.z);
+      const reach = p.diveReach || 1.42;
+      const hold = p.holding && game.ball.owner === p;
+      const highSave = p.highSave;
+      const raised = highSave && p.jump > 0 && !dive
+        ? T.MathUtils.smoothstep(.6-p.jump, 0, highSave.rise) * T.MathUtils.smoothstep(p.jump, .025, .26) : 0;
+      if (raised) {
+        // 점프 동작의 고개 각도를 보정해 공을 올려다보고 잡은 뒤에는 시선도 함께 내린다.
+        const head = b.head.getWorldPosition(_v1), ball = game.ball;
+        const pitch = Math.atan2(ball.z - head.y, Math.max(.72, Math.hypot(ball.x-head.x, -ball.y-head.z)));
+        const facing = _v2.set(0,0,1).applyQuaternion(b.head.getWorldQuaternion(_q1));
+        const current = Math.asin(T.MathUtils.clamp(facing.y,-1,1));
+        b.head.rotateX(T.MathUtils.clamp(current-pitch, -.98, .42)*raised);
+      }
+      for (const side of [1,-1]) {
+        const upper = b.upArm[side], lower = b.lowArm[side], wrist = b.wrist[side];
+        upper.getWorldPosition(shoulder);
+        const l1 = lower.getWorldPosition(_v1).distanceTo(shoulder);
+        const l2 = wrist.getWorldPosition(_v2).distanceTo(_v1);
+        // 준비할 때는 손바닥을 공 쪽으로 열고 무릎 바깥에 손을 둔다.
+        goal.copy(shoulder).addScaledVector(left,side*.195).addScaledVector(fwd,.21).addScaledVector(UP,-.294);
+        finger.copy(fwd).multiplyScalar(.59).addScaledVector(UP,-.76).addScaledVector(left,side*.14);
+        palm.copy(fwd).addScaledVector(left,-side*.52);
+        if (hold) {
+          const ball = game.ball;
+          goal.set(ball.x, ball.z - .036, -ball.y).addScaledVector(left,side*.174).addScaledVector(fwd,-.087);
+          finger.copy(fwd).addScaledVector(UP,.19).addScaledVector(left,-side*.10);
+          palm.copy(left).multiplyScalar(-side).addScaledVector(UP,.16);
+          if (raised) {
+            // 높은 공을 잡은 손을 착지와 함께 앞으로 돌리며 가슴으로 내린다.
+            goal.addScaledVector(UP, -.05*raised);
+            finger.lerp(axis.copy(UP).addScaledVector(fwd,.45).addScaledVector(left,-side*.19),raised);
+            palm.lerp(axis.copy(left).multiplyScalar(-side).addScaledVector(fwd,.44),raised);
+          }
+        } else if (raised) {
+          // 골문 정면으로 뜬 슛은 양쪽 손바닥을 앞으로 열고 엄지가 서로 마주 보게 받는다.
+          const shift = T.MathUtils.clamp((highSave.y-p.y)*Math.sin(yaw), -.45, .45);
+          const target = across.set(p.x, highSave.z-.094, -p.y)
+            .addScaledVector(left,shift+side*.124).addScaledVector(fwd,.31);
+          goal.lerp(target, raised);
+          finger.lerp(axis.copy(UP).addScaledVector(left,-side*.23).addScaledVector(fwd,.12),raised);
+          palm.lerp(axis.copy(fwd).addScaledVector(left,-side*.45),raised);
+        } else if (dive > 0) {
+          const lead = sign === side, high = T.MathUtils.smoothstep(aimY,.65,1.95);
+          const up = (aimY - shoulder.y) * 1.6;
+          const target = across.set(p.x, aimY + (lead ? -.02 : .13), -p.y)
+            .addScaledVector(left, sign*(reach - (lead ? .15 : .32)))
+            .addScaledVector(fwd, lead ? .18 : .32);
+          goal.lerp(target, dive);
+          finger.lerp(axis.copy(left).multiplyScalar(sign*Math.min(1,reach))
+            .addScaledVector(UP, Math.max(-.7, Math.min(1.4,up)) + high*.3).normalize(), dive);
+          palm.lerp(axis.copy(fwd).addScaledVector(UP, .28*(1-high)), dive);
+        }
+        dir.subVectors(goal,shoulder);
+        const length = T.MathUtils.clamp(dir.length(), Math.abs(l1-l2)+.018, l1+l2-.002);
+        dir.normalize();
+        const along = (l1*l1-l2*l2+length*length)/(2*length);
+        const bend = Math.sqrt(Math.max(0,l1*l1-along*along));
+        elbow.copy(left).multiplyScalar(side*.82).addScaledVector(UP,-1).addScaledVector(fwd,-.38);
+        elbow.addScaledVector(dir,-elbow.dot(dir)).normalize().multiplyScalar(bend).addScaledVector(dir,along);
+        aimBone(upper,elbow,weight);
+        aimBone(lower,dir.multiplyScalar(length).sub(elbow),weight);
+        // 두 축으로 손목 회전까지 정해 손바닥이 뒤집히지 않게 한다.
+        finger.normalize();
+        axis.crossVectors(finger,palm).normalize();
+        palm.crossVectors(axis,finger);
+        gloveBasis.makeBasis(axis,finger,palm);
+        _q1.setFromRotationMatrix(gloveBasis);
+        wrist.quaternion.slerp(lower.getWorldQuaternion(_q2).invert().multiply(_q1),weight);
       }
     }
 
@@ -1522,10 +1656,10 @@
         const run = Math.min(1, Math.max(0, (sp - 1.6) / 3.4)), spr = Math.min(1, Math.max(0, (sp - 5.8) / 2.4));
         const walkAmp = .03 + .35 * Math.min(1, sp / 1.8);
         let amp = walkAmp * (1 - run) + run * (0.7 + 0.3 * spr);
-        amp *= 1 - 0.7 * Math.min(1, p.backward || 0); // 뒷걸음은 팔을 덜 흔든다
+        amp *= 1 - Math.max(.7 * Math.min(1, p.backward || 0), .62*fig.guard);
         const bend = .28 + .19*ready + run * .79 + spr * .19 + (fig.rcv || 0) * 0.25; // 팔꿈치: 서기 12° · 조깅 60° · 질주 75°
         const abd = .14 + brace * .3 + ready * .045 + (game.ball.owner === p ? 0.06 : 0) + (p.jockey || 0) * 0.45 + (fig.rcv || 0) * 0.18; // 팔을 옆으로 벌리는 정도
-        const cyc = Math.cos(step - .10*run);
+        const cyc = Math.cos(step + .23*run);
         // 팔의 기준은 상체: 달릴 때 몸을 앞으로 숙이면 팔도 같이 기운다.
         const chest = s.bones.spine[s.bones.spine.length - 1] || s.bones.body;
         const upB = _aN.copy(UP).applyQuaternion(chest.getWorldQuaternion(_q1));
@@ -1535,12 +1669,13 @@
         const upX = upT.x, upY = upT.y, upZ = upT.z;
         for (const sg of [1, -1]) {
           // 앞으로보다 뒤로 조금 더 흔든다
-          const swing = -sg * cyc, th = amp * swing * (swing < 0 ? 1.15 : 0.9) + .08 * run + .15 * brace + .055 * ready + (fig.rcv || 0) * 0.12 + (sp < 0.25 ? 0.03 * Math.sin(game.time * 1.7 + sg) : 0);
+          const swing = -sg * cyc, th = amp * swing * (swing < 0 ? 1.02 : .84) + .08 * run + .15 * brace + .055 * ready + (fig.rcv || 0) * 0.12 + (sp < 0.25 ? 0.03 * Math.sin(game.time * 1.7 + sg) : 0);
           const spread = abd + Math.max(0, -sg * bank) * 1.35;
           const ca = Math.cos(spread), sa = Math.sin(spread);
           const dUp = _aU.set(-upX * Math.cos(th) * ca, -upY * Math.cos(th) * ca, -upZ * Math.cos(th) * ca).addScaledVector(fwd, Math.sin(th) * ca).addScaledVector(left, sg * sa);
           const n = _aN.copy(fwd).addScaledVector(dUp, -fwd.dot(dUp)).normalize(); // 위팔에 수직인 앞쪽
-          const b = bend + .28 * run * swing; // 앞으로 흔드는 팔은 더 굽힌다 (손이 가슴 쪽으로)
+          // 팔꿈치는 위팔보다 늦게 펴지므로 전방으로 끌어올릴 때 손이 가슴까지 올라온다.
+          const b = bend + .34 * run * (-sg*Math.cos(step-.25)) + .14*spr + .17*fig.guard;
           const dLow = _aL.copy(dUp).multiplyScalar(Math.cos(b)).addScaledVector(n, Math.sin(b)).addScaledVector(left, -sg * 0.22 * Math.sin(b) * run);
           aimBone(s.bones.upArm[sg], dUp, wProc);
           aimBone(s.bones.lowArm[sg], dLow, wProc);
@@ -1548,7 +1683,7 @@
           if (s.bones.wrist[sg]) aimBone(s.bones.wrist[sg], dLow.addScaledVector(left, -.095*sg*run), wProc);
         }
       }
-      const strideW = forwardW * move;
+      const strideW = forwardW * move * (1 - fig.guard);
       if (strideW > .001) strideFeet(fig, cycleLen, jogging, sprintMix, strideW);
       // 정지 클립에서 발목이 잔디에 파묻히면 발을 지면에 맞추고 무릎을 다시 굽힌다.
       const standing = (1 - move) * free * (1 - (fig.tapW || 0));
@@ -1602,7 +1737,7 @@
         foot.updateMatrixWorld(true);
       }
       if (!fig.plantWeight) s.planted = false;
-      if (wLeg + wArm + wSpine <= 0.001) return;
+      if (wLeg + wArm + wSpine <= 0.001 && !fig.guard) return;
       // 몸통: 기본 인형 몸 관절의 위 방향과 높이를 따른다 (웅크리기·슬라이딩·다이빙).
       if (wSpine > 0 || wLeg > 0) {
         const w = Math.max(wSpine, wLeg * 0.8);
@@ -1614,7 +1749,7 @@
       }
       if (wSpine > 0) {
         const up = fig.body.localToWorld(_v2.set(0, 0.5, 0)).sub(fig.body.getWorldPosition(_v3));
-        for (const sp of s.bones.spine) aimBone(sp, up, wSpine * 0.6);
+        for (const sp of s.bones.spine) aimBone(sp, up, wSpine * (.6 + .33*fig.dive));
       }
       // 공을 찬 순간의 지면 위치를 기억하고, 몸이 앞으로 빠져나갈 때는 자연스럽게 뒤꿈치를 뗀다.
       const support = -(p.foot || -1);
@@ -1688,7 +1823,26 @@
           limb.elbow.localToWorld(jC.set(0, -0.25, 0)); // 손
           aimBone(s.bones.upArm[sgn], dirV.subVectors(jB, jA), wArm);
           aimBone(s.bones.lowArm[sgn], dirV.subVectors(jC, jB), wArm);
+          aimBone(s.bones.wrist[sgn], dirV, wArm);
         }
+      }
+      if (fig.guard > .001) guardSteps(fig, cycleLen, fig.guard);
+      if (fig.dive > 0) {
+        // 옆으로 쓰러질 때 뒤따라오는 발끝과 발목이 잔디를 뚫지 않게 한다.
+        for (const side of [1,-1]) {
+          const foot = s.bones.foot[side];
+          const ankle = foot.getWorldPosition(_tapT);
+          const clearance = 1-T.MathUtils.smoothstep(ankle.y,.06,.24);
+          if (clearance <= 0) continue;
+          if (ankle.y < .055) {
+            ankle.y = .055;
+            reachAnkle(s,side,ankle,_w[3].set(Math.sin(fig.yaw),0,Math.cos(fig.yaw)),1);
+          }
+          foot.quaternion.slerp(s.sole[side],clearance);
+        }
+      }
+      if (p.role === "GK" && (fig.ready > .001 || fig.dive || p.holding || p.highSave)) {
+        keeperArmsPose(fig, Math.max(fig.ready, fig.dive, p.holding || p.highSave ? 1 : 0));
       }
     }
     loadSkinned();
@@ -1714,11 +1868,15 @@
       }
     }
 
+    let lastReplay = null;
     function render() {
       adaptQuality();
       const b = game.ball;
+      const cut = lastReplay !== game.replay;
+      lastReplay = game.replay;
+      if (cut) history.length = 0;
       const first = lastTime < 0;
-      const elapsed = first ? 1 : Math.min(0.12, game.time - lastTime);
+      const elapsed = first ? 1 : Math.max(0, Math.min(0.12, game.time - lastTime));
       lastTime = game.time;
       const dead = game.state === "dead" ? game.dead : null;
       const frozen = game.paused || game.state === "finished" || game.state === "halftime";
@@ -1726,6 +1884,13 @@
       for (const fig of figures) {
         const { p, root, body, neck, limbs } = fig;
         if (p.sentOff) { root.visible = false; if (fig.sk) fig.sk.model.visible = false; continue; }
+        if (cut) {
+          // 장면이 바뀌면 이전 터치의 디딤점과 방향을 새 장면으로 끌고 가지 않는다.
+          fig.yaw = p.heading + Math.PI/2;
+          fig.lastTapT = 0;
+          if (fig.sk) fig.sk.planted = false;
+          if (fig.tapF) for (const foot of [1,-1]) fig.tapF[foot].w = 0;
+        }
         // 점프: 0.6초 동안 jumpTop 높이까지 뛰었다 내려온다.
         const jp = p.jump > 0 ? Math.sin(Math.PI * (1 - p.jump / 0.6)) : 0;
         root.position.set(p.x, jp * (p.jumpTop || 0.4), -p.y);
@@ -1744,10 +1909,17 @@
         const legRun = Math.min(1, Math.sqrt(speed / 8.2) * 1.1);
         const sprint = Math.min(1, Math.max(0, (speed - 5.8) / 2.4));
         const slide = Math.min(1, p.slide * 7, (0.62 - p.slide) * 14);
-        const dive = Math.min(1, p.dive * 9, (0.5 - p.dive) * 14);
+        const dive = fig.dive = p.dive > 0 ? T.MathUtils.smoothstep(p.dive,0,.20)
+          * T.MathUtils.smoothstep((p.diveDur || .5)-p.dive,0,Math.min(.18, Math.max(.08,(p.diveDur || .5)-.42))) : 0;
         const jockey = p.jockey || 0;
+        // 중앙으로 오는 공은 서서 받고, 옆으로 갈수록 몸을 길게 뻗는다.
+        const reach = T.MathUtils.smoothstep(p.diveReach || 1.42,.14,1.38);
+        const high = T.MathUtils.smoothstep(p.diveHeight || b.z,.38,1.92);
+        const stretch = dive*reach;
+        const landing = dive*(1-T.MathUtils.smoothstep(p.dive,.18,.42));
         // 골키퍼는 공이 30m 안에 오면 무릎을 굽히고 두 팔을 벌린 준비 자세.
-        const gkAlert = p.role === "GK" && Math.hypot(b.x - p.x, b.y - p.y) < 30 && !dive ? 1 : 0;
+        const gkAlert = p.role === "GK" && !p.holding && !p.kickAnim && !p.windup
+          ? (1 - T.MathUtils.smoothstep(Math.hypot(b.x-p.x,b.y-p.y),23,31)) * (1-dive) : 0;
         fig.ready = ease(fig.ready, gkAlert - fig.ready);
         // 나에게 오는 패스를 기다릴 때(10m 안·천천히)는 무릎을 살짝 굽혀 받을 자세를 잡는다 (허리에 손 올린 채 받지 않게).
         const rcvNow = !p.kickAnim && speed < 3.5 && ((!b.owner && b.passTarget?.player === p && Math.hypot(b.x - p.x, b.y - p.y) < 10) || (b.owner === p && p.drib?.recv)) ? 1 : 0;
@@ -1851,14 +2023,15 @@
         const kickLean = kickPose ? kickPose[3] * force : 0, kickDrop = kickPose ? kickPose[4] : 0;
         const pokeLean = tackling ? tackling[3] : 0, pokeDrop = tackling ? tackling[4] : 0;
         body.position.y = 0.887 + bob
-          - (sliding ? sliding[5] : 0) - dive * 0.5 - crouch * 0.13 - kickDrop - pokeDrop - windingUp * WINDUP.drop
+          - (sliding ? sliding[5] : 0) - dive*(.24 - .17*high) - stretch*.28 - landing*.10 - crouch * 0.13 - kickDrop - pokeDrop - windingUp * WINDUP.drop
           + Math.sin(game.time * 3 + p.slotIdx) * 0.008 * (1 - run);
         // 달릴수록 앞으로 숙이고, 전력 질주는 더 숙인다. 뒷걸음질은 뒤로 젖힌다.
         body.rotation.x = (0.08 + 0.12 * run + 0.12 * sprint) * (1 - 1.6 * (p.backward || 0)) * (1 - busy)
           + p.acceleration * 0.01 + crouch * 0.28 + (sliding ? sliding[4] : 0) + windingUp * WINDUP.lean + kickLean + pokeLean;
         // 다이빙은 공 쪽(diveDir)으로 몸을 눕히며 옆으로 날아간다.
-        body.rotation.z = (groundKick ? (p.foot || -1) * strike * .18 : 0) + p.lean * (1 - slide) - (p.diveDir || 1) * dive * 1.35 + (sliding ? -(p.foot || -1) * 0.38 * slide : 0);
-        body.position.x = (p.diveDir || 1) * dive * 0.55;
+        body.rotation.z = (groundKick ? (p.foot || -1) * strike * .18 : 0) + p.lean * (1 - slide)
+          - (p.diveDir || 1)*stretch*(1.53 - .45*high + .14*landing) + (sliding ? -(p.foot || -1) * .38 * slide : 0);
+        body.position.x = (p.diveDir || 1) * stretch * .53;
         // 엉덩이와 어깨가 반대로 비틀린다.
         body.rotation.y = Math.sin(phase) * 0.1 * gait;
         body.rotation.x += hd * 0.28 - ch * 0.45 - bc * 2.3 + fallen * 1.35 - kneeSlide * 0.4 - fig.shield * 0.1;
@@ -1915,7 +2088,12 @@
           }
           hipX -= overLeg * 0.45 + dragLeg * (su < 0.5 ? 0.55 : -0.2);
           kneeX += overLeg * 0.5 + dragLeg * 0.15;
-          let hipZ = sign * (0.04 + dive * 0.25 + crouch * 0.1 + overLeg * 0.55);
+          let hipZ = sign * (0.04 + stretch * 0.14 + crouch * 0.1 + overLeg * 0.55);
+          if (stretch) {
+            const lead = sign === p.diveDir;
+            hipX -= stretch * (lead ? .14 : .46);
+            kneeX += stretch * (lead ? .21 : .97);
+          }
           if (kickLeg && kickPose) hipZ -= sign * kickPose[6]; // 인사이드 패스는 발을 바깥으로, 크로스는 안쪽으로 감는다.
           if (kickLeg && tackling) hipZ += sign * tackling[5];
           if (sliding && !kickLeg) hipZ += sign * 0.55 * slide; // 뒷다리 무릎이 옆으로 눕는다
@@ -2001,10 +2179,15 @@
         const cheerClip = cheerKind === "jump" ? "dance" : cheerKind === "fists" ? "yes" : null;
         fig.clipSlide = { w: slide, u: p.slide > 0 ? 1 - p.slide / 0.62 : 0 };
         fig.clipFall = { w: fallen, u: fu };
-        fig.clipJump = jp;
+        fig.clipJump = jp * (1-dive);
         fig.clipCheer = { w: cheerClip ? fig.cheer : 0, kind: cheerClip };
         const slideO = mc.slideL ? 0 : slide, fallO = mc.knock ? 0 : fallen, jumpO = mc.jump ? 0 : jp;
         const cheerO = cheerClip && mc.dance ? 0 : fig.cheer;
+        // 옆걸음과 뒷걸음에서도 발끝은 수비 대상을 향한다.
+        const forward = (p.vx*Math.sin(fig.yaw) - p.vy*Math.cos(fig.yaw)) / Math.max(speed,.01);
+        const shuffle = T.MathUtils.smoothstep(speed,.2,1) * (1-T.MathUtils.smoothstep(forward,.2,.88));
+        fig.guard = Math.max(jockey, fig.ready, shuffle) * (1-Math.max(dive,slide,fallen,jp,bc,follow,
+          windingUp,fig.cheer,fig.overhead,fig.tapW,sk || tackling || holding ? 1 : 0));
         fig.wLeg = Math.min(1, Math.max(follow, windingUp, tackling ? 1 : 0, slideO, dive, jumpO, fallO, kneeSlide, bc, crouch * 0.9, sk ? 1 : 0));
         // 특수 동작 팔(기본 인형 팔)의 가중치: 켜질 때는 바로, 꺼질 때는 0.2초에 걸쳐 내려 팔이 툭 튀지 않게 한다.
         const wArmT = Math.min(1, Math.max(dive, jumpO, fallO, cheerO, holding, fig.overhead, bc, fig.shield, slideO, fig.ready, tackling ? 1 : 0, follow * 0.8, windingUp * 0.8, game.time < (p.flagUntil || 0) ? 1 : 0));
@@ -2026,7 +2209,7 @@
         ball.quaternion.premultiply(rollRotation);
       }
       if (b.spin && !b.owner) {
-        rollRotation.setFromAxisAngle(UP, b.spin * elapsed * 3.2); // 감아찬 공의 옆 회전
+        rollRotation.setFromAxisAngle(UP, b.spin * animDt * 3.2); // 감아찬 공의 옆 회전
         ball.quaternion.premultiply(rollRotation);
       }
       ball.position.set(b.x, Math.max(0.145, b.z), -b.y);
@@ -2093,6 +2276,13 @@
     }
     return {
       render,
+      // 교체로 들어온 선수의 이름·등번호·피부색·머리색으로 바꾼다 (몸은 그대로 쓴다).
+      refreshPlayer(p) {
+        const fig = figures.find((f) => f.p === p);
+        if (!fig) return;
+        if (fig.numberInk) { fig.numberInk(fig.numberMap.image.getContext("2d"), 128, 128); fig.numberMap.needsUpdate = true; }
+        fig.restyle?.();
+      },
       // 경기장 좌표(미터)를 화면 픽셀 좌표로 바꾼다. 머리 위 이름표 위치에 쓴다.
       project(x, y, z) {
         projected.set(x, z, -y).project(camera);

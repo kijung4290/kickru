@@ -36,7 +36,9 @@
         공이 나에게 오는 중에 S·W·A·D를 미리 누르면 받자마자 원터치 패스·슛<br>
         Q+X +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 D 발리/헤딩/오버헤드킥<br>
         Q 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향: 위·아래 = 왼쪽·오른쪽, 골문 쪽 = 낮게, 뒤로 = 높게 (골문 9구역 표시)<br>
-        <b>수비</b> S 선수 변경 · D 태클 (길게 = 압박) · A 슬라이딩 · Q 협력 수비 · C 버티기 (길목 막기)
+        <b>타이밍 슛</b> 슛 게이지의 초록 구간에서 놓으면 훨씬 정확<br>
+        <b>수비</b> S 선수 변경 · D 태클 (길게 = 압박) · A 슬라이딩 · Q 협력 수비 · C 버티기 (길목 막기) · W 골키퍼 호출<br>
+        <b>게임패드</b> A 패스 · B 슛 · X 로빙/슬라이딩 · Y 스루/골키퍼 · RT 질주 · RB 감아차기 · LB 보조 · LT 보호 · 오른쪽 스틱 개인기 · 십자키 전술
       `,
     },
     wasd: {
@@ -55,7 +57,9 @@
         공이 나에게 오는 중에 J·L·I·K를 미리 누르면 받자마자 원터치 패스·슛<br>
         O+H +앞 레인보우 · +옆 플립플랩 · +뒤 크루이프 턴 · 방향 없이 공 띄우기 · 뜬 공에 K 발리/헤딩/오버헤드킥<br>
         O 침투 요청 (공격수들이 수비 뒤로 뜀) · 슛 방향: 위·아래 = 왼쪽·오른쪽, 골문 쪽 = 낮게, 뒤로 = 높게 (골문 9구역 표시)<br>
-        <b>수비</b> J 선수 변경 · K 태클 (길게 = 압박) · I 슬라이딩 · O 협력 수비 · Space 버티기 (길목 막기)
+        <b>타이밍 슛</b> 슛 게이지의 초록 구간에서 놓으면 훨씬 정확<br>
+        <b>수비</b> J 선수 변경 · K 태클 (길게 = 압박) · I 슬라이딩 · O 협력 수비 · Space 버티기 (길목 막기) · L 골키퍼 호출<br>
+        <b>게임패드</b> A 패스 · B 슛 · X 로빙/슬라이딩 · Y 스루/골키퍼 · RT 질주 · RB 감아차기 · LB 보조 · LT 보호 · 오른쪽 스틱 개인기 · 십자키 전술
       `,
     },
   };
@@ -108,9 +112,9 @@
 
   // 난이도: 상대 팀(AI)의 움직임 속도·판단 속도·태클·패스 정확도·골키퍼·슛 정확도를 바꾼다.
   const DIFFS = [
-    { name: "아마추어", speed: 0.94, react: 1.35, tackle: -0.12, pass: 1.6, gk: -0.08, shot: 1.3 },
+    { name: "아마추어", speed: 0.94, react: 1.35, tackle: -0.12, pass: 1.6, gk: -0.1, shot: 1.3 },
     { name: "프로", speed: 1, react: 1, tackle: 0, pass: 0.5, gk: 0, shot: 1 },
-    { name: "월드클래스", speed: 1.05, react: 0.75, tackle: 0.08, pass: 0, gk: 0.06, shot: 0.85 },
+    { name: "월드클래스", speed: 1.05, react: 0.75, tackle: 0.08, pass: 0, gk: 0.08, shot: 0.85 },
   ];
 
   // 드리블: 툭 치는 동작 시간(초). 드리블 중인 공도 땅볼과 같은 방식(ROLL_C·ROLL_K)으로 구른다.
@@ -142,14 +146,17 @@
   const SET_NAMES = { goalkick: "골킥", freekick: "프리킥", penalty: "페널티킥", corner: "코너킥" };
 
   // 리플레이에 쓰는 선수 상태 값 (화면 동작에 쓰이는 것들)
-  const REPLAY_FIELDS = ["x", "y", "vx", "vy", "heading", "moving", "stride", "gaitPhase", "kickAnim", "kickDur", "kickPower", "slide", "tackle", "dive", "diveDir",
-    "jump", "jumpTop", "header", "chest", "bicycle", "fall", "fallDur", "backward", "lean", "acceleration", "jockey", "windup", "windupDur", "kickHigh"];
+  const REPLAY_FIELDS = ["x", "y", "vx", "vy", "heading", "moving", "stride", "gaitPhase", "kickAnim", "kickDur", "kickPower", "slide", "tackle", "dive", "diveDur", "diveDir",
+    "diveHeight", "diveReach", "holding", "jump", "jumpTop", "highSave", "header", "chest", "bicycle", "fall", "fallDur", "backward", "lean", "acceleration", "jockey", "windup", "windupDur", "kickHigh",
+    "tapT", "tapDur", "tapHit", "tapFoot", "tapType", "tapStyle", "tapVar", "shielding"];
 
   // ── 실황 해설: 경기 기록(events)을 해설 문장으로 바꿔 화면 아래에 띄운다 ──
   const COMM_RULES = [
     [/득점!/, 3, ["고오오올! ", "들어갑니다! ", "골망을 흔듭니다! "]],
     [/자책골/, 3, ["아, 자책골입니다! "]],
     [/선방|잡아냅니다|쳐 냅니다/, 2, ["골키퍼가 막아 냅니다! ", "좋은 선방! ", ""]],
+    [/슛을 막아/, 2, ["", "육탄 방어! "]],
+    [/넘어갑니다|빗나갑니다/, 2, ["아, 아쉽습니다! ", ""]],
     [/오버헤드킥|헤딩슛|원터치 슛/, 2, ["", "과감합니다! "]],
     [/파워 슛/, 2, ["대포알 같은 ", "있는 힘껏! ", "강하게 때립니다! "]],
     [/아웃프런트/, 2, ["바깥발로! ", "트리벨라! "]],
